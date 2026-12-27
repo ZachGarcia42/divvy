@@ -9,7 +9,14 @@ export const PAY_TILE: Record<PayProvider, { initial: string; color: string }> =
   cashapp: { initial: '$', color: '#00a63e' },
 }
 
-export type PayRow = { provider: PayProvider; label: string; handleText: string; sub: string; url: string; opensWith: string }
+export type PayRow = {
+  provider: PayProvider; label: string; handleText: string; sub: string; opensWith: string
+  /** The https link. On a computer this is what opens. */
+  url: string
+  /** The app's own link, when the provider has one that fills in the payment. */
+  appUrl: string | null
+  webUrl: string | null
+}
 export type PayRows = {
   rows: PayRow[]
   /** Apps this currency allows that the payee hasn't set up, in display order. */
@@ -35,6 +42,8 @@ export function payRowsFor(handles: PayHandles | null | undefined, minor: number
       handleText: handleText(link.provider, handle),
       sub: `${handleText(link.provider, handle)} · opens ${link.provider === 'venmo' && link.noteIncluded ? `Venmo with ${money} filled in` : `with ${money}`}`,
       url: link.url,
+      appUrl: link.appUrl,
+      webUrl: link.webUrl,
       opensWith: money,
     }
   })

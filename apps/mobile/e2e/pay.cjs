@@ -57,7 +57,7 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 
   // 4. Links
   await id('pay-venmo').click(); await p.waitForTimeout(200)
-  check('Venmo opens the web pay page with amount, note and private audience', opened.at(-1) === 'https://account.venmo.com/pay?txn=pay&recipients=%2Cmaya-r&amount=42.50&note=Divvy%3A%20Tahoe&audience=private', opened.at(-1))
+  check('Venmo opens the public pay link with recipient, amount, note and private audience', opened.at(-1) === 'https://venmo.com/maya-r?txn=pay&amount=42.50&note=Divvy%3A%20Tahoe&audience=private', opened.at(-1))
   await id('pay-paypal').click(); await p.waitForTimeout(200)
   check('PayPal opens paypal.me with amount and currency', opened.at(-1) === 'https://paypal.me/mayar/42.50USD', opened.at(-1))
   await id('pay-cashapp').click(); await p.waitForTimeout(200)

@@ -36,7 +36,7 @@ export type Expense = {
 export type Settlement = { id: string; fromId: string; toId: string; fromName: string; toName: string; minor: number }
 export type Payment = { fromId: string; toId: string; minor: number }
 export type GroupDetail = {
-  group: { id: string; name: string; emoji?: string | null }
+  group: { id: string; name: string; emoji?: string | null; simplify?: boolean }
   members: Member[]
   yourParticipantId: string
   nets: { participantId: string; netMinor: number }[]

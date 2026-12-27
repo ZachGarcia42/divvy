@@ -24,12 +24,13 @@ import type { Expense, GroupDetail, Home, HomeGroup, PhotoInfo, Payment, Settlem
 import { KEEP_PHOTO, photoDirty, removeDraft, shownPhoto, type PhotoDraft, type PhotoUiError, type PickedPhoto, type ReceiptSource } from './flows/photo'
 import { ReceiptCard, ReceiptRow, ReceiptSourceSheet, ReceiptViewer } from './Receipt'
 import { PayNudge, PayRowsSection, paySummary } from './Pay'
+import { SimplifyCard } from './SimplifyCard'
 import { payRowsFor, type PayRow } from './flows/pay'
 import type { PayHandles } from '@divvy/domain'
 
 export const T = {
-  bg: '#f6f7f4', card: '#ffffff', line: '#e4e8e2', teal: '#0f766e', tealD: '#0b5c56', mint: '#cfe3db', soft: '#f3faf7',
-  ink: '#14221c', body: '#3d4741', muted: '#5f6f67', hint: '#5f6f67', red: '#b4323f', redS: '#fbf1f2', amber: '#a15c07', amberS: '#fdf4e3',
+  bg: '#f3f5f2', card: '#ffffff', line: '#e3e8e3', teal: '#0f766e', tealD: '#0b5c56', mint: '#cfe3db', soft: '#f3faf7',
+  ink: '#12201a', body: '#3a453f', muted: '#5c6c64', hint: '#5c6c64', red: '#b4323f', redS: '#fbf1f2', amber: '#a15c07', amberS: '#fdf4e3',
   aqua: '#2dd4bf', ok: '#8ee0c9', bad: '#ffb3ba',
 }
 const AVATARS = [['#d9efe9', '#0f766e'], ['#fde8d4', '#8f5206'], ['#e4e1fb', '#4b3fa8'], ['#fbe1e5', '#b4323f'], ['#e1eefb', '#245a9c']] as const
@@ -92,14 +93,14 @@ function IconButton({ label, glyph, onPress, testID }: { label: string; glyph: s
 
 export type Tab = 'groups' | 'activity' | 'account'
 export function TabBar({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) {
-  const item = (id: Tab, glyph: string, label: string) => (
+  const item = (id: Tab, icon: 'people-outline' | 'pulse-outline' | 'person-outline', iconOn: 'people' | 'pulse' | 'person', label: string) => (
     <Pressable key={id} style={k.tabItem} onPress={() => onTab(id)} accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{ selected: tab === id }} testID={`tab-${id}`}>
-      <Text style={[k.tabGlyph, tab === id && k.tabOn]} accessible={false}>{glyph}</Text>
+      <Ionicons name={tab === id ? iconOn : icon} size={22} color={tab === id ? T.teal : T.hint} accessible={false} />
       <Text style={[k.tabLabel, tab === id && k.tabOn]}>{label}</Text>
     </Pressable>
   )
   const insets = useSafeAreaInsets()
-  return <View style={[k.tabBar, { paddingBottom: Math.max(14, insets.bottom + 4) }]}>{item('groups', '◫', 'Groups')}{item('activity', '◷', 'Activity')}{item('account', '☺', 'Account')}</View>
+  return <View style={[k.tabBar, { paddingBottom: Math.max(14, insets.bottom + 4) }]}>{item('groups', 'people-outline', 'people', 'Groups')}{item('activity', 'pulse-outline', 'pulse', 'Activity')}{item('account', 'person-outline', 'person', 'Account')}</View>
 }
 
 function Eyebrow({ children }: { children: ReactNode }) { return <Text style={k.eye}>{children}</Text> }
@@ -587,9 +588,10 @@ export function memberName(detail: GroupDetail, id: string, you = 'You') {
   return detail.members.find((m) => m.id === id)?.name ?? 'Someone'
 }
 
-export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, onShare, onOpenExpense, onSettle, onActivity }: {
+export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, onShare, onOpenExpense, onSettle, onActivity, onToggleSimplify, simplifyBusy }: {
   detail: GroupDetail; today: string; banner?: ReactNode; footer?: ReactNode; onActivity?: () => void
   onBack: () => void; onSwitcher: () => void; onShare: () => void; onOpenExpense: (id: string) => void; onSettle: () => void; onAdd: () => void
+  onToggleSimplify?: () => void; simplifyBusy?: boolean
 }) {
   const { emoji, title } = groupIcon(detail.group)
   const youNet = detail.nets.find((n) => n.participantId === detail.yourParticipantId)?.netMinor ?? 0
@@ -634,6 +636,7 @@ export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, o
           <Pressable style={[k.btn, k.ghost, { marginTop: 10, paddingVertical: 12 }]} onPress={onSettle} accessibilityRole="button" testID="settle-up"><Text style={[k.btnText, { color: T.teal, fontSize: 15 }]}>See recorded payments</Text></Pressable>
         )}
       </View>
+      <SimplifyCard detail={detail} onToggle={onToggleSimplify} busy={simplifyBusy} />
       {detail.expenses.length === 0 && (
         <View style={[k.card, { marginTop: 14 }]}>
           <Text style={k.t}>No expenses yet</Text>
@@ -1222,6 +1225,7 @@ export function SettleScreen({ detail, busyKey, youPay, onBack, onRecord, onUndo
           <PayRowsSection payeeName={name(current.toId)} pay={payRows} onOpen={(row) => onPayLink?.(row, { ...current, minor })} />
         </>
       )}
+      <SimplifyCard detail={detail} />
       {nudge && <PayNudge onAdd={() => onAddPayNames?.()} />}
       <View style={k.notice} testID="no-money-notice"><Text style={k.noticeText}>{
         payRows && !payRows.nothing ? 'Divvy doesn’t move money. These buttons open the other app; you pay there, then come back and record it.'
@@ -1307,10 +1311,10 @@ const k = StyleSheet.create({
   h1c: { fontSize: 28, fontWeight: '900', letterSpacing: -0.8, color: T.ink, textAlign: 'center' },
   ib: { width: 44, height: 44, borderRadius: 22, backgroundColor: T.card, borderWidth: 1, borderColor: T.line, alignItems: 'center', justifyContent: 'center' },
   ibText: { fontSize: 20, lineHeight: 24, fontWeight: '800', color: T.ink, textAlign: 'center', textAlignVertical: 'center', includeFontPadding: false },
-  card: { backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 12 },
-  hero: { backgroundColor: T.teal, borderRadius: 24, paddingVertical: 18, paddingHorizontal: 20 },
+  card: { backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 22, paddingHorizontal: 16, paddingVertical: 14, shadowColor: '#12201a', shadowOpacity: 0.04, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 1 },
+  hero: { backgroundColor: T.teal, borderRadius: 28, paddingVertical: 22, paddingHorizontal: 22 },
   heroK: { color: '#ffffff', fontSize: 12, fontWeight: '800', letterSpacing: 1.1, textTransform: 'uppercase' },
-  heroV: { color: 'white', fontSize: 38, fontWeight: '900', letterSpacing: -1.4, marginVertical: 4 },
+  heroV: { color: 'white', fontSize: 40, fontWeight: '900', letterSpacing: -1.6, marginVertical: 6 },
   heroS: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
   heroNote: { color: '#ffffff', fontSize: 12, fontWeight: '600', marginTop: 6 },
   eye: { fontSize: 12, fontWeight: '800', letterSpacing: 1.1, textTransform: 'uppercase', color: T.muted, marginTop: 20, marginBottom: 8, marginHorizontal: 4 },

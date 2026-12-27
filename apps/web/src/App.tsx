@@ -1,4 +1,4 @@
-import { calendarDateInTimeZone, computeShares, formatMoney, parseMajor, splitPhrase, startingSplit, type SplitSpec } from '@divvy/domain'
+import { PAY_FIELD, PAY_LABELS, PAY_PROVIDERS, SIMPLIFY_COPY, SIMPLIFY_EXAMPLE, calendarDateInTimeZone, checkHandle, computeShares, formatMoney, parseMajor, payLinksFor, payNote, payOpening, savingsText, simplifySavings, splitPhrase, startingSplit, type PayHandles, type PayLink, type PayProvider, type SplitSpec } from '@divvy/domain'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiError, type GroupDetail } from './api.ts'
@@ -7,7 +7,50 @@ import { DebtFlow } from './debt-flow.tsx'
 import { GoogleButton } from './google.tsx'
 import { chooseTheme, themeChoice, type ThemeChoice } from './theme.ts'
 
-type Me = { userId: string; email: string; participantId: string; displayName: string; homeCurrency: string }
+type Me = { userId: string; email: string; participantId: string; displayName: string; homeCurrency: string; pay?: PayHandles }
+
+const SIMPLIFY_KEY = 'divvy.simplifyInfo.v1'
+
+function openPayLink(link: PayLink) {
+  const opening = payOpening(link, { native: false, userAgent: navigator.userAgent })
+  if (opening.sameTab) {
+    location.href = opening.url
+    if (opening.fallback) {
+      const fallback = opening.fallback
+      setTimeout(() => { if (document.visibilityState === 'visible') location.href = fallback }, 1400)
+    }
+    return
+  }
+  window.open(opening.url, '_blank', 'noopener')
+}
+
+function SimplifyNote({ detail }: { detail: GroupDetail }) {
+  const [open, setOpen] = useState(() => localStorage.getItem(SIMPLIFY_KEY) !== 'seen')
+  const savings = detail.group.simplify ? simplifySavings({
+    expenses: detail.expenses.map((expense) => ({ id: expense.id, kind: expense.kind, payers: expense.payers, shares: expense.shares })),
+    settlements: detail.settlements.map((settlement) => ({ id: settlement.id, fromId: settlement.fromId, toId: settlement.toId, minor: settlement.minor })),
+    payments: detail.payments,
+    nets: detail.nets,
+  }) : null
+  const money = formatMoney(SIMPLIFY_EXAMPLE.minor, detail.currency)
+  if (!open) {
+    return <button className="linkish" type="button" onClick={() => setOpen(true)}>{SIMPLIFY_COPY.reopen}</button>
+  }
+  return (
+    <div className="simplify-card">
+      <h3>{SIMPLIFY_COPY.title}</h3>
+      <p>{SIMPLIFY_COPY.lead}</p>
+      <div className="simplify-example">
+        <div>{SIMPLIFY_COPY.beforeLabel}: Ana → Ben · {money}, Ben → Cleo · {money}</div>
+        <div>{SIMPLIFY_COPY.afterLabel}: Ana → Cleo · {money}</div>
+        <p className="muted">{SIMPLIFY_EXAMPLE.outcome}</p>
+      </div>
+      <p><strong>{SIMPLIFY_COPY.promise}</strong></p>
+      {savings && <p className="ahead">{savingsText(savings)}</p>}
+      <button className="secondary" type="button" onClick={() => { localStorage.setItem(SIMPLIFY_KEY, 'seen'); setOpen(false) }}>{SIMPLIFY_COPY.done}</button>
+    </div>
+  )
+}
 
 export function App() {
   return (
@@ -300,20 +343,36 @@ function GroupPage() {
       {error && <div className="error">{error}</div>}
       <section className="panel stack">
         <h2>Who pays whom</h2>
+        <SimplifyNote detail={detail} />
         {detail.payments.length === 0 && <p className="muted">This group is settled.</p>}
-        {detail.payments.map((payment) => (
-          <div className="row" key={`${payment.fromId}-${payment.toId}`}>
-            <span>{names.get(payment.fromId)} pays {names.get(payment.toId)}</span>
-            <span className="actions">
-              <strong className="money">{formatMoney(payment.minor, detail.currency)}</strong>
-              <button className="secondary" onClick={async () => {
-                await api(`/api/groups/${id}/settlements`, { method: 'POST', body: JSON.stringify({ fromId: payment.fromId, toId: payment.toId, minor: payment.minor, note: 'Recorded in Divvy' }) })
-                await reload()
-              }}>Record</button>
-              <Link to={`/people/${payment.fromId === detail.yourParticipantId ? payment.toId : payment.fromId}`}>All groups</Link>
-            </span>
+        {detail.payments.map((payment) => {
+          const payee = detail.members.find((member) => member.id === payment.toId)
+          const links = payment.fromId === detail.yourParticipantId ? payLinksFor(payee?.pay, payment.minor, detail.currency, payNote(detail.group.name)) : []
+          return (
+          <div className="pay-row" key={`${payment.fromId}-${payment.toId}`}>
+            <div className="row">
+              <span>{names.get(payment.fromId)} pays {names.get(payment.toId)}</span>
+              <span className="actions">
+                <strong className="money">{formatMoney(payment.minor, detail.currency)}</strong>
+                <button className="secondary" onClick={async () => {
+                  await api(`/api/groups/${id}/settlements`, { method: 'POST', body: JSON.stringify({ fromId: payment.fromId, toId: payment.toId, minor: payment.minor, note: 'Recorded in Divvy' }) })
+                  await reload()
+                }}>Record</button>
+                <Link to={`/people/${payment.fromId === detail.yourParticipantId ? payment.toId : payment.fromId}`}>All groups</Link>
+              </span>
+            </div>
+            {links.length > 0 && (
+              <div className="pay-links">
+                {links.map((link) => (
+                  <button key={link.provider} className="secondary" type="button" onClick={() => openPayLink(link)}>
+                    Pay with {PAY_LABELS[link.provider]} · {formatMoney(payment.minor, detail.currency)}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-        ))}
+          )
+        })}
         <button className="secondary" onClick={async () => {
           try {
             await api(`/api/groups/${id}`, { method: 'PATCH', body: JSON.stringify({ simplify: !detail.group.simplify }) })
@@ -716,6 +775,15 @@ function SettingsPage({ me }: { me: Me }) {
   const [name, setName] = useState(me.displayName)
   const [currency, setCurrency] = useState(me.homeCurrency)
   const [saved, setSaved] = useState(false)
+  const [pay, setPay] = useState<Record<PayProvider, string>>({ venmo: me.pay?.venmo ?? '', paypal: me.pay?.paypal ?? '', cashapp: me.pay?.cashapp ?? '' })
+  const [payError, setPayError] = useState<string | null>(null)
+  const [paySaved, setPaySaved] = useState(false)
+  useEffect(() => {
+    api<{ you: { pay?: PayHandles } }>('/api/home').then((home) => {
+      const savedPay = home.you.pay ?? {}
+      setPay({ venmo: savedPay.venmo ?? '', paypal: savedPay.paypal ?? '', cashapp: savedPay.cashapp ?? '' })
+    }).catch(() => undefined)
+  }, [])
   const [theme, setTheme] = useState<ThemeChoice>(() => themeChoice())
   useEffect(() => {
     const sync = () => setTheme(themeChoice())
@@ -741,6 +809,29 @@ function SettingsPage({ me }: { me: Me }) {
       <label>Home currency<select value={currency} onChange={(event) => setCurrency(event.target.value)}>{['USD', 'EUR', 'GBP', 'CAD', 'JPY'].map((code) => <option key={code}>{code}</option>)}</select></label>
       <button className="primary" type="submit">Save</button>
       {saved && <p>Saved. Charts in other currencies convert into this one.</p>}
+      <h2>Payment names</h2>
+      <p className="muted">People in your groups use these to open Venmo, PayPal or Cash App with the amount filled in. Divvy never moves the money.</p>
+      {PAY_PROVIDERS.map((provider) => (
+        <label key={provider}>{PAY_FIELD[provider].label}
+          <input value={pay[provider]} placeholder={PAY_FIELD[provider].placeholder} autoCapitalize="none" autoCorrect="off" onChange={(event) => { setPay((current) => ({ ...current, [provider]: event.target.value })); setPaySaved(false) }} />
+          <span className="muted">{PAY_FIELD[provider].hint}</span>
+        </label>
+      ))}
+      {payError && <div className="error">{payError}</div>}
+      <button className="secondary" type="button" onClick={async () => {
+        setPayError(null)
+        const next: Record<string, string | null> = {}
+        for (const provider of PAY_PROVIDERS) {
+          const checked = checkHandle(provider, pay[provider])
+          if (!checked.ok) { setPayError(checked.message); return }
+          next[provider] = checked.value
+        }
+        try {
+          await api('/api/me', { method: 'PATCH', body: JSON.stringify({ pay: next }) })
+          setPaySaved(true)
+        } catch (reason) { setPayError(reason instanceof Error ? reason.message : 'Could not save payment names') }
+      }}>Save payment names</button>
+      {paySaved && <p>Saved. People in your groups can pay you in one tap.</p>}
     </form>
   )
 }

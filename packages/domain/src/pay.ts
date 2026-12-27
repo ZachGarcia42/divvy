@@ -28,16 +28,19 @@ const MESSAGES: Record<PayProvider, string> = {
   cashapp: 'A $cashtag is up to 20 letters, numbers or underscores, with at least one letter.',
 }
 
+/** Zero-width and direction marks that come along when a name is copied out of another app. They look like nothing and break the link. */
+const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g
+
 /** People paste whole links or type the @ / $ sign: take the handle out of those. */
 function stripDecor(provider: PayProvider, text: string): string {
-  let value = text.trim()
+  let value = text.replace(INVISIBLE, '').trim()
   const link = value.match(/^(?:https?:\/\/)?(?:www\.|account\.)?(?:venmo\.com|paypal\.me|paypal\.com\/paypalme|cash\.app)\/(.*)$/i)
   if (link) {
     value = (link[1] ?? '').split(/[?#]/)[0]!.replace(/\/+$/, '')
     if (provider === 'venmo') value = value.replace(/^u\//i, '')
     value = decodeURIComponent(value.split('/')[0] ?? '')
   }
-  if (provider === 'venmo') value = value.replace(/^@/, '')
+  if (provider === 'venmo') value = value.replace(/^[@\uFF20\s]+/, '')
   if (provider === 'cashapp') value = value.replace(/^\$/, '')
   return value.trim()
 }
@@ -78,15 +81,59 @@ export function payAmountText(minor: number, currency: string): string {
 
 /** The note that goes with a payment where the app can take one. */
 export function payNote(groupName: string): string {
-  const name = groupName.replace(/\s+/g, ' ').trim().slice(0, 60)
+  // Cut by character, not by UTF-16 unit: half an emoji makes encodeURIComponent throw.
+  const name = Array.from(groupName.replace(/\s+/g, ' ').trim()).slice(0, 60).join('').trim()
   return name ? `Divvy: ${name}` : 'Divvy'
 }
 
-export type PayLink = { provider: PayProvider; url: string; amount: string; noteIncluded: boolean }
+export type PayLink = {
+  provider: PayProvider
+  /** The https link. Works anywhere; opens the app or the website depending on the device. */
+  url: string
+  /** The app's own link, when it has one that fills in the payment. Only opens where the app is installed. */
+  appUrl: string | null
+  /** The website's payment page, for when the app isn't there. Null when `url` already is that page. */
+  webUrl: string | null
+  /** The handle the link pays, without its sign. */
+  handle: string
+  amount: string
+  noteIncluded: boolean
+}
+
+/** Unpaired surrogates make encodeURIComponent throw, and a payment link must never crash the screen it is on. */
+function encode(text: string): string {
+  let safe = ''
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) { safe += text[i]! + text[i + 1]!; i++; continue }
+      safe += '\uFFFD'
+    } else if (code >= 0xdc00 && code <= 0xdfff) safe += '\uFFFD'
+    else safe += text[i]
+  }
+  return encodeURIComponent(safe)
+}
+
+/**
+ * Venmo's three doors to the same filled-in payment.
+ *  - `venmo://paycharge` is what the app itself listens for, and where Venmo's website sends phones.
+ *  - `venmo.com/<name>?txn=pay` is the public link: Venmo sends a phone to the app and a computer to the payment page.
+ *  - `account.venmo.com/payment-link` is that payment page: it names the person and the amount, then asks to sign in.
+ * `account.venmo.com/pay` is none of these. It is a signed-in page the app does not claim, so everyone else lands on a bare
+ * sign-in form with nothing filled in. The recipient is the plain name: no @ and no leading comma.
+ */
+function venmoUrls(handle: string, amount: string, note: string) {
+  const details = `amount=${amount}${note ? `&note=${encode(note)}` : ''}&audience=private`
+  return {
+    url: `https://venmo.com/${encode(handle)}?txn=pay&${details}`,
+    appUrl: `venmo://paycharge?txn=pay&recipients=${encode(handle)}&${details}`,
+    webUrl: `https://account.venmo.com/payment-link?txn=pay&recipients=${encode(handle)}&${details}`,
+  }
+}
 
 /**
  * The link for one provider, or null when it can't be built: no valid handle, a currency the app doesn't take, or nothing to pay.
- * Venmo uses its web pay page (the venmo:// scheme stopped pre-filling), which opens the app when it is installed.
  * PayPal.me has no note field; Cash App's link has none that is documented.
  */
 export function buildPayLink(provider: PayProvider, handle: string | null | undefined, minor: number, currency: string, note?: string): PayLink | null {
@@ -97,13 +144,29 @@ export function buildPayLink(provider: PayProvider, handle: string | null | unde
   const clean = checked.value
   const amount = payAmountText(minor, currency)
   if (provider === 'venmo') {
-    const noteText = note?.trim() ? `&note=${encodeURIComponent(note.trim())}` : ''
-    return { provider, amount, noteIncluded: noteText !== '', url: `https://account.venmo.com/pay?txn=pay&recipients=%2C${encodeURIComponent(clean)}&amount=${amount}${noteText}&audience=private` }
+    const text = note?.trim() ?? ''
+    return { provider, handle: clean, amount, noteIncluded: text !== '', ...venmoUrls(clean, amount, text) }
   }
-  if (provider === 'paypal') {
-    return { provider, amount, noteIncluded: false, url: `https://paypal.me/${encodeURIComponent(clean)}/${amount}${currency.toUpperCase()}` }
-  }
-  return { provider, amount, noteIncluded: false, url: `https://cash.app/$${encodeURIComponent(clean)}/${amount}` }
+  const url = provider === 'paypal'
+    ? `https://paypal.me/${encode(clean)}/${amount}${currency.toUpperCase()}`
+    : `https://cash.app/$${encode(clean)}/${amount}`
+  return { provider, handle: clean, amount, noteIncluded: false, url, appUrl: null, webUrl: null }
+}
+
+export type PayOpening = {
+  url: string
+  /** Tried when `url` can't be opened (the app isn't installed). */
+  fallback: string | null
+  /** An app link in a phone browser replaces nothing, so it opens in place; a new tab would be left behind blank. */
+  sameTab: boolean
+}
+
+/** Which of a link's addresses one tap should open. `native` is the Divvy app; in a browser the user agent decides. */
+export function payOpening(link: Pick<PayLink, 'url' | 'appUrl' | 'webUrl'>, device: { native: boolean; userAgent?: string }): PayOpening {
+  if (link.appUrl && device.native) return { url: link.appUrl, fallback: link.webUrl ?? link.url, sameTab: false }
+  // iPads are left on the https link: the Venmo app is phone-only, and most iPads don't have it.
+  if (link.appUrl && /\b(?:iPhone|iPod|Android)\b/i.test(device.userAgent ?? '')) return { url: link.appUrl, fallback: link.url, sameTab: true }
+  return { url: link.url, fallback: null, sameTab: false }
 }
 
 /** Every provider the payee has a handle for and that takes this currency, in the order Venmo, PayPal, Cash App. */
