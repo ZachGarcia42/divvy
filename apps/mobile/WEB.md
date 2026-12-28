@@ -21,8 +21,9 @@ Built. Apple setup (team Oliver Elliott, `5E845TX3E6`):
 2. Domain verification if Apple asks for it: host `/.well-known/apple-developer-domain-association.txt`
    (the API would serve it from WEB_DIST/.well-known/; dotfile paths are currently refused, so this needs an explicit route).
 3. Server env: `APPLE_CLIENT_IDS=app.divvy.ledger,app.divvy.ledger.web` and `APPLE_WEB_CLIENT_IDS=app.divvy.ledger.web`
-   (aud check: web tokens must carry the Services ID, iOS ones the bundle id). No Apple private key (.p8) and no client
-   secret: the API only verifies Apple's identity token against Apple's public JWKS.
+   (aud check: web tokens must carry the Services ID, iOS ones the bundle id). Sign-in verifies Apple's identity token
+   against Apple's public JWKS. Deleting an Apple-linked account also needs `APPLE_TEAM_ID`, `APPLE_KEY_ID` and
+   `APPLE_PRIVATE_KEY` so the API can revoke the Apple token.
 4. Web build env: `EXPO_PUBLIC_APPLE_WEB_SERVICES_ID=app.divvy.ledger.web` and
    `EXPO_PUBLIC_APPLE_WEB_REDIRECT_URI=https://divvy.mooo.com/app/auth/apple`. `npm run export:web` defaults both (like the
    Google web client id); `eas.json` preview/production set them too. The Apple button shows on web only when both are set

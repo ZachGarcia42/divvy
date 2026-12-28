@@ -102,11 +102,10 @@ describe('Sign in with Google / Apple', () => {
     expect(viaGoogle.user.id).toBe(first.user.id)
     const renamed = await (await post('/api/auth/google', { idToken: await google('g-5', 'sam.new@example.com') })).json() as { user: { id: string } }
     expect(renamed.user.id).toBe(first.user.id)
-    // Apple never links by email (N1): the same verified email is a 409, not a takeover.
+    // Apple links by verified email, matching Google for addresses Apple says are verified.
     const appleToken = await apple({ sub: 'a-5', email: 'sam@gmail.com', email_verified: 'true' })
-    const viaApple = await post('/api/auth/apple', { identityToken: appleToken, nonce: RAW })
-    expect(viaApple.status).toBe(409)
-    expect(((await viaApple.json()) as { error: { code: string } }).error.code).toBe('EMAIL_IN_USE')
+    const viaApple = await (await post('/api/auth/apple', { identityToken: appleToken, nonce: RAW })).json() as { user: { id: string } }
+    expect(viaApple.user.id).toBe(first.user.id)
   })
 
   it('saves the Apple name from the first sign-in and signs in later without an email', async () => {
@@ -318,15 +317,32 @@ describe('Sign in with Google / Apple', () => {
     for (let i = 0; i < 4; i++) expect((await from('198.51.100.9', `10.0.0.${i}`)).status).toBe(200)
     expect((await from('198.51.100.9', '10.0.0.99')).status).toBe(429)
   })
-  it('N1: Apple never links an existing account by email, private relay or not', async () => {
+  it('N1: Apple links an existing account when email_verified is true or "true"', async () => {
     const { post } = await setup()
     const issued = await (await post('/api/auth/magic-link', { email: 'alex@corp.test' })).json() as { devToken: string }
-    await post('/api/auth/verify', { token: issued.devToken })
-    const res = await post('/api/auth/apple', { identityToken: await apple({ sub: 'a-new', email: 'alex@corp.test', email_verified: 'true' }), nonce: RAW })
-    expect(res.status).toBe(409)
-    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('EMAIL_IN_USE')
-    // A free email still creates a fresh Apple account.
+    const first = await (await post('/api/auth/verify', { token: issued.devToken })).json() as { user: { id: string } }
+    const linked = await (await post('/api/auth/apple', { identityToken: await apple({ sub: 'a-new', email: 'alex@corp.test', email_verified: 'true' }), nonce: RAW })).json() as { user: { id: string } }
+    expect(linked.user.id).toBe(first.user.id)
+    const issuedBool = await (await post('/api/auth/magic-link', { email: 'blair@corp.test' })).json() as { devToken: string }
+    const blair = await (await post('/api/auth/verify', { token: issuedBool.devToken })).json() as { user: { id: string } }
+    const linkedBool = await (await post('/api/auth/apple', { identityToken: await apple({ sub: 'a-bool', email: 'blair@corp.test', email_verified: true }), nonce: RAW })).json() as { user: { id: string } }
+    expect(linkedBool.user.id).toBe(blair.user.id)
     expect((await post('/api/auth/apple', { identityToken: await apple({ sub: 'a-free', email: 'free@corp.test', email_verified: 'true' }), nonce: RAW })).status).toBe(200)
+  })
+
+  it('does not link an Apple account by email when email_verified is missing, false, or "false"', async () => {
+    const { post } = await setup()
+    const issued = await (await post('/api/auth/magic-link', { email: 'casey@corp.test' })).json() as { devToken: string }
+    await post('/api/auth/verify', { token: issued.devToken })
+    for (const claims of [
+      { sub: 'a-miss', email: 'casey@corp.test' },
+      { sub: 'a-false', email: 'casey@corp.test', email_verified: false },
+      { sub: 'a-false-str', email: 'casey@corp.test', email_verified: 'false' },
+    ]) {
+      const res = await post('/api/auth/apple', { identityToken: await apple(claims), nonce: RAW })
+      expect(res.status, JSON.stringify(claims)).toBe(403)
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('EMAIL_UNVERIFIED')
+    }
   })
 
   it('N2: a Google hd links only when the email is on that domain', async () => {

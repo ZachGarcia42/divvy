@@ -11,7 +11,10 @@ import { onReturn, stillOwed, type PayRow, type PendingPay } from './flows/pay'
 import type { PayHandles, PayProvider } from '@divvy/domain'
 import { deleteReceipt, photoErrorText, photoPlan, photoUiError, remoteSource, savedWithPhotoProblem, uploadReceipt, type PhotoApi, type PhotoUiError, type PickedPhoto } from './flows/photo'
 import { ErrorBoundary } from './ErrorBoundary'
-import { AccountScreen, ActivityScreen, AddSheet, CreateGroupSheet, DeletedExpense, ExpenseDetail, Fab, GroupsHome, GroupView, InviteCard, PasteCard, SettleScreen, Snack, SwitcherSheet, TabBar, todayIso, type SheetSave, type Tab } from './V2'
+import { AccountScreen, ActivityScreen, AddSheet, CreateGroupSheet, DeleteAccountScreen, DeletedExpense, ExpenseDetail, Fab, GroupsHome, GroupView, InviteCard, PasteCard, SettleScreen, Snack, SwitcherSheet, TabBar, todayIso, type SheetSave, type Tab } from './V2'
+import { appleDeletionCode, type DeletionPreview } from './flows/deletion'
+import { ACCOUNT_DELETED_TOAST, APPLE_DELETE_CANCELLED, appleDeletionCancel } from './flows/deletion-copy'
+import { deletionBalanceWarning, deletionSoloNotice } from '@divvy/domain'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -124,6 +127,7 @@ export function App() {
 
 function AppScreens() {
   const [token, setTokenState] = useState<string | null>(null)
+  const [deletedToast, setDeletedToast] = useState(false)
   const [booting, setBooting] = useState(true)
   const setToken = (next: string | null) => {
     setTokenState(next)
@@ -229,6 +233,7 @@ function AppScreens() {
         linkFailure={linkFailure}
         onClearLinkFailure={() => setLinkFailure(null)}
         verifying={verifying}
+        deletedToast={deletedToast}
       />
     )
   }
@@ -244,6 +249,7 @@ function AppScreens() {
         inviteToken={inviteToken}
         onInviteHandled={forgetInvite}
         onSignedOut={() => { forgetInvite(); setToken(null) }}
+        onAccountDeleted={() => { forgetInvite(); setDeletedToast(true); setToken(null) }}
         onSessionExpired={() => setToken(null)}
       />
     </ErrorBoundary>
@@ -253,7 +259,7 @@ function AppScreens() {
 type Me = { userId: string; email: string; participantId: string; displayName: string }
 
 /** After sign-in: the one-time name prompt (2e) comes first, then the group (and any pending join). */
-function SignedIn({ onSessionExpired, ...props }: { token: string; inviteToken: string | null; onInviteHandled: () => void; onSignedOut: () => void; onSessionExpired: () => void }) {
+function SignedIn({ onSessionExpired, ...props }: { token: string; inviteToken: string | null; onInviteHandled: () => void; onSignedOut: () => void; onAccountDeleted: () => void; onSessionExpired: () => void }) {
   const [me, setMe] = useState<Me | null>(null)
   const [ask, setAsk] = useState<boolean | null>(null)
 
@@ -323,13 +329,14 @@ function OfflineBox({ text }: { text: string }) {
   )
 }
 
-function SignIn({ onToken, pendingInvite, onDismissInvite, linkFailure, onClearLinkFailure, verifying }: {
+function SignIn({ onToken, pendingInvite, onDismissInvite, linkFailure, onClearLinkFailure, verifying, deletedToast }: {
   onToken: (token: string) => void
   pendingInvite: string | null
   onDismissInvite: () => void
   linkFailure: ReturnType<typeof verifyFailure> | null
   onClearLinkFailure: () => void
   verifying: boolean
+  deletedToast?: boolean
 }) {
   const [email, setEmail] = useState('')
   const [savedEmail, setSavedEmail] = useState<string | null>(null)
@@ -533,6 +540,7 @@ function SignIn({ onToken, pendingInvite, onDismissInvite, linkFailure, onClearL
           </Pressable>
         )}
       </View>
+      {deletedToast && <Toast text={ACCOUNT_DELETED_TOAST} />}
     </SafeAreaView>
   )
 }
@@ -665,12 +673,14 @@ function Ledger({
   inviteToken,
   onInviteHandled,
   onSignedOut,
+  onAccountDeleted,
   participantId,
 }: {
   token: string
   inviteToken: string | null
   onInviteHandled: () => void
   onSignedOut: () => void
+  onAccountDeleted: () => void
   participantId: string | null
 }) {
   const [home, setHome] = useState<Home | null>(null)
@@ -703,6 +713,11 @@ function Ledger({
   const [joinAttempt, setJoinAttempt] = useState(0)
   const [editingName, setEditingName] = useState(false)
   const [editingPay, setEditingPay] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [deletePreview, setDeletePreview] = useState<DeletionPreview | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [applePrompt, setApplePrompt] = useState(false)
   // A payment link that was opened and not yet answered (memory only), and the question shown when the app comes back.
   const pendingPay = useRef<PendingPay | null>(null)
   const [returnPay, setReturnPay] = useState<PendingPay | null>(null)
@@ -893,6 +908,7 @@ function Ledger({
       if (editingName) { setEditingName(false); return true }
     }
     if (editingPay) { setEditingPay(false); return true }
+    if (confirmingDelete) { setConfirmingDelete(false); setDeleteError(null); setApplePrompt(false); return true }
     if (screen === 'expense' && detailBack.current?.()) return true
     if (screen === 'activity' && seeAllOn) { setFeedFilter(null); setSeeAll(false); scrollRef.current?.scrollTo({ y: 0, animated: false }); return true }
     if (returnsToFeed(origin, screen)) {
@@ -928,7 +944,7 @@ function Ledger({
   const nav = useRef({ pos: webHistory() ? entryDepth(webHistory()!.state) : 0, ignore: 0, budget: 0, snap: '', checked: false })
   const [navTick, setNavTick] = useState(0)
   const overlayOpen = Platform.OS === 'web' && !!(adding || creating || switcher || editingName || (screen === 'expense' && detailLayer))
-  const navNow: NavLite = { screen, origin: origin ? { at: origin.at, screen: origin.screen } : null, seeAll: seeAllOn, editingPay, overlay: overlayOpen }
+  const navNow: NavLite = { screen, origin: origin ? { at: origin.at, screen: origin.screen } : null, seeAll: seeAllOn, editingPay: editingPay || confirmingDelete, overlay: overlayOpen }
   const wantDepth = backDepth(navNow)
   useEffect(() => {
     const hist = webHistory()
@@ -1490,8 +1506,49 @@ function Ledger({
     )
   } else if (screen === 'account' && editingPay) {
     body = <PaymentNamesScreen initial={home.you.pay ?? {}} onSave={savePayNames} onDone={() => setEditingPay(false)} />
+  } else if (screen === 'account' && confirmingDelete) {
+    body = <DeleteAccountScreen
+      preview={deletePreview}
+      warning={deletePreview ? deletionBalanceWarning(deletePreview.balances) : null}
+      soloNotice={deletePreview ? deletionSoloNotice(deletePreview.soloGroupCount) : null}
+      applePrompt={applePrompt}
+      error={deleteError}
+      busy={deleteBusy}
+      onCancel={() => { setConfirmingDelete(false); setDeleteError(null); setApplePrompt(false) }}
+      onDelete={() => { void (async () => {
+        setDeleteBusy(true)
+        setDeleteError(null)
+        try {
+          let apple: { appleAuthorizationCode: string; platform: string } | undefined
+          if (deletePreview?.appleLinked) {
+            setApplePrompt(true)
+            try {
+              const confirmed = await appleDeletionCode()
+              apple = { appleAuthorizationCode: confirmed.code, platform: confirmed.platform }
+            } catch (reason) {
+              if (appleDeletionCancel(reason)) {
+                setDeleteError(APPLE_DELETE_CANCELLED)
+                return
+              }
+              throw reason
+            }
+          }
+          await call(token, '/api/me/delete', { method: 'POST', body: JSON.stringify(apple ?? {}) })
+          onAccountDeleted()
+        } catch (reason) {
+          setDeleteError(reason instanceof Error ? reason.message : 'Couldn’t delete the account')
+        } finally {
+          setDeleteBusy(false)
+        }
+      })() }}
+    />
   } else if (screen === 'account') {
-    body = <AccountScreen name={home.you.name} pay={home.you.pay} onEditName={() => setEditingName(true)} onPayNames={() => setEditingPay(true)} onSignOut={async () => {
+    body = <AccountScreen name={home.you.name} pay={home.you.pay} onEditName={() => setEditingName(true)} onPayNames={() => setEditingPay(true)} onDeleteAccount={() => {
+      setDeleteError(null)
+      setApplePrompt(false)
+      setConfirmingDelete(true)
+      void call<DeletionPreview>(token, '/api/me/deletion-preview').then(setDeletePreview).catch((reason) => setDeleteError(reason instanceof Error ? reason.message : 'Couldn’t load'))
+    }} onSignOut={async () => {
       try { await call(token, '/api/auth/logout', { method: 'POST' }) } catch { /* The local session is what switches person. */ }
       onSignedOut()
     }} />

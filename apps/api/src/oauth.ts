@@ -21,6 +21,12 @@ export const googleMayLink = (identity: Pick<VerifiedIdentity, 'email' | 'hd'>) 
   isGmail(identity.email) || (!!identity.hd && !!identity.email?.toLowerCase().endsWith(`@${identity.hd.toLowerCase()}`))
 /** Apple private-relay addresses never auto-link (known limitation: invites to the real email won't attach). */
 export const isPrivateRelay = (email: string | null) => !!email?.endsWith('@privaterelay.appleid.com')
+/**
+ * Apple may auto-link by email only when Apple says the address is verified (`true` or `"true"`)
+ * and it is not a Hide My Email relay. Missing / false / `"false"` never links.
+ */
+export const appleMayLink = (identity: Pick<VerifiedIdentity, 'email' | 'emailVerified'>) =>
+  identity.emailVerified === true && !!identity.email && !isPrivateRelay(identity.email)
 
 export const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs'
 export const APPLE_JWKS_URL = 'https://appleid.apple.com/auth/keys'

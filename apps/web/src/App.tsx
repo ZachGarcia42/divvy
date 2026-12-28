@@ -1,4 +1,5 @@
-import { PAY_FIELD, PAY_LABELS, PAY_PROVIDERS, SIMPLIFY_COPY, SIMPLIFY_EXAMPLE, calendarDateInTimeZone, checkHandle, computeShares, formatMoney, parseMajor, payNote, payOpening, savingsText, simplifySavings, splitPhrase, startingSplit, type PayHandles, type PayLink, type PayProvider, type SplitSpec } from '@divvy/domain'
+import { PAY_FIELD, PAY_LABELS, PAY_PROVIDERS, SIMPLIFY_COPY, SIMPLIFY_EXAMPLE, calendarDateInTimeZone, checkHandle, computeShares, deletionBalanceWarning, deletionSoloNotice, formatMoney, parseMajor, payNote, payOpening, savingsText, simplifySavings, splitPhrase, startingSplit, type PayHandles, type PayLink, type PayProvider, type SplitSpec } from '@divvy/domain'
+import { appleDeleteCancelled, appleDeletionCode } from './apple-delete.ts'
 import { payRowsFor } from './pay-rows.ts'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -89,7 +90,7 @@ function Authed() {
           <NavLink to="/" end>Groups</NavLink>
           <NavLink to="/charts">Charts</NavLink>
           <NavLink to="/search">Search</NavLink>
-          <NavLink to="/settings">Settings</NavLink>
+          <NavLink to="/settings">Account</NavLink>
           <button className="text-button" onClick={async () => { await api('/api/auth/logout', { method: 'POST' }); location.href = '/login' }}>Sign out</button>
         </nav>
       </header>
@@ -114,6 +115,7 @@ function LoginPage() {
   const [code, setCode] = useState('')
   const [error, setError] = useState<string | null>(null)
   const token = new URLSearchParams(location.search).get('token')
+  const deleted = new URLSearchParams(location.search).get('deleted') === '1'
 
   useEffect(() => {
     if (!token) return
@@ -136,6 +138,7 @@ function LoginPage() {
         }
       }}>
         <h1><span className="brand-mark" aria-hidden="true">D</span>Divvy</h1>
+        {deleted && <p className="muted" role="status">Your account was deleted.</p>}
         <p className="lede">A shared ledger for rent, trips, and the dinners in between. It records who paid. It never moves the money.</p>
         <GoogleButton
           onError={setError}
@@ -459,7 +462,7 @@ function GroupPage() {
       <section className="panel stack">
         <h2>People</h2>
         {detail.members.filter((member) => !member.removed).map((member) => (
-          <div className="row" key={member.id}><span>{member.name}{member.id === detail.yourParticipantId ? ' (you)' : ''}</span></div>
+          <div className="row" key={member.id}><span className="avatar" style={member.deleted ? { background: '#d5d8d6', color: '#6b7280' } : avatarStyle(member.name)} aria-hidden="true">{member.deleted ? '' : member.name.slice(0, 1).toUpperCase()}</span><span>{member.name}{member.id === detail.yourParticipantId ? ' (you)' : ''}</span></div>
         ))}
         <form className="actions" onSubmit={async (event) => {
           event.preventDefault()
@@ -820,7 +823,7 @@ function SettingsPage({ me }: { me: Me }) {
       await api('/api/me', { method: 'PATCH', body: JSON.stringify({ displayName: name, homeCurrency: currency }) })
       setSaved(true)
     }}>
-      <h1>Settings</h1>
+      <h1>Account</h1>
       <div className="stack">
         <span>Appearance</span>
         <div className="pills" role="group" aria-label="Appearance">
@@ -856,7 +859,62 @@ function SettingsPage({ me }: { me: Me }) {
         } catch (reason) { setPayError(reason instanceof Error ? reason.message : 'Could not save payment names') }
       }}>Save payment names</button>
       {paySaved && <p>Saved. People in your groups can pay you in one tap.</p>}
+      <DeleteAccountSection />
     </form>
+  )
+}
+
+function DeleteAccountSection() {
+  const [open, setOpen] = useState(false)
+  const [preview, setPreview] = useState<{ balances: { groupName: string; currency: string; netMinor: number }[]; soloGroupCount: number; appleLinked: boolean } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [applePrompt, setApplePrompt] = useState(false)
+  return (
+    <div className="stack" style={{ marginTop: 28 }}>
+      <button className="text-button" type="button" style={{ color: 'var(--bad)', alignSelf: 'start' }} onClick={() => {
+        setOpen(true)
+        setError(null)
+        setApplePrompt(false)
+        api<NonNullable<typeof preview>>('/api/me/deletion-preview').then(setPreview).catch((reason: Error) => setError(reason.message))
+      }}>Delete account</button>
+      {open && (
+        <div className="panel stack" role="dialog" aria-labelledby="delete-account-title">
+          <h2 id="delete-account-title">Delete your Divvy account?</h2>
+          <p>Your sign-in, payment links and profile will be removed right away. In shared groups you'll show as 'Deleted user', and your expenses and settle-ups stay so no one else's balances change. This can't be undone.</p>
+          {preview && deletionBalanceWarning(preview.balances) && <p>{deletionBalanceWarning(preview.balances)}</p>}
+          {preview && deletionSoloNotice(preview.soloGroupCount) && <p>{deletionSoloNotice(preview.soloGroupCount)}</p>}
+          {(applePrompt || preview?.appleLinked) && <p>To finish, confirm with Apple one more time.</p>}
+          {error && <div className="error">{error}</div>}
+          <button className="button danger" type="button" disabled={busy} onClick={async () => {
+            setBusy(true)
+            setError(null)
+            try {
+              let body: Record<string, string> = {}
+              if (preview?.appleLinked) {
+                setApplePrompt(true)
+                try {
+                  body = { appleAuthorizationCode: await appleDeletionCode(), platform: 'web' }
+                } catch (reason) {
+                  if (appleDeleteCancelled(reason)) {
+                    setError('Account not deleted. You need to confirm with Apple to delete it.')
+                    return
+                  }
+                  throw reason
+                }
+              }
+              await api('/api/me/delete', { method: 'POST', body: JSON.stringify(body) })
+              location.href = '/login?deleted=1'
+            } catch (reason) {
+              setError(reason instanceof Error ? reason.message : 'Couldn’t delete the account')
+            } finally {
+              setBusy(false)
+            }
+          }}>{busy ? 'Deleting…' : 'Delete account'}</button>
+          <button className="secondary" type="button" disabled={busy} onClick={() => { setOpen(false); setError(null); setApplePrompt(false) }}>Cancel</button>
+        </div>
+      )}
+    </div>
   )
 }
 
