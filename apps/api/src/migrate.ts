@@ -20,6 +20,151 @@ export async function migrateSplitStorage(sql: Sql): Promise<{ methods: number; 
  *  - an expense that already has a stored rate (entered abroad before this release) is labelled as an ECB rate for its own date.
  * Everything else keeps its meaning: an expense in the group currency has rate 1 (stored as null), so every balance is unchanged.
  */
+const LINK_WINDOW_MS = 30_000
+
+function timeMs(value: unknown): number {
+  if (value instanceof Date) return value.getTime()
+  const parsed = Date.parse(String(value))
+  return Number.isNaN(parsed) ? NaN : parsed
+}
+
+function near(a: unknown, b: unknown) {
+  const left = timeMs(a)
+  const right = timeMs(b)
+  return Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) <= LINK_WINDOW_MS
+}
+
+function only<T>(rows: T[]): T | null {
+  return rows.length === 1 ? rows[0]! : null
+}
+
+function payloadRecord(value: unknown): Record<string, unknown> {
+  if (value && typeof value === 'object') return value as Record<string, unknown>
+  if (typeof value !== 'string' || !value) return {}
+  try { return JSON.parse(value) as Record<string, unknown> } catch { return {} }
+}
+
+/**
+ * Fill actor_participant_id and payload on legacy notifications. Additive and idempotent: only null actor rows are considered,
+ * and title/body are never changed. A row is filled only when one structured link is unique. Notifications store no expense,
+ * settlement, comment, invite, or nudge id, so the link is the matching activity, comment, invite, or nudge in the same group.
+ */
+export async function migrateNotificationActors(sql: Sql): Promise<{ filled: number; leftNull: number }> {
+  const notes = await sql.query<{
+    id: string
+    user_id: string
+    kind: string
+    title: string
+    body: string
+    group_id: string | null
+    created_at: unknown
+  }>(`select id, user_id, kind, title, body, group_id, created_at from notifications where actor_participant_id is null`)
+  let filled = 0
+  if (notes.length > 0) {
+    const activity = await sql.query<{ group_id: string; actor_participant_id: string | null; kind: string; payload: string; created_at: unknown }>(
+      `select group_id, actor_participant_id, kind, payload, created_at from activity`,
+    )
+    const comments = await sql.query<{ id: string; group_id: string; author_participant_id: string; body: string; created_at: unknown }>(
+      `select id, group_id, author_participant_id, body, created_at from comments`,
+    )
+    const invites = await sql.query<{ group_id: string; email: string | null; created_by_user_id: string; created_at: unknown }>(
+      `select group_id, email, created_by_user_id, created_at from invites where email is not null`,
+    )
+    const users = await sql.query<{ id: string; email: string }>(`select id, email from users`)
+    const participants = await sql.query<{ id: string; user_id: string | null }>(`select id, user_id from participants`)
+    const nudges = await sql.query<{ group_id: string; from_user_id: string; to_participant_id: string; nudge_date: string }>(
+      `select group_id, from_user_id, to_participant_id, nudge_date from nudges`,
+    )
+    const groups = await sql.query<{ id: string; timezone: string }>(`select id, timezone from groups`)
+    const emailOf = new Map(users.map((row) => [row.id, row.email]))
+    const participantOfUser = new Map(participants.filter((row) => row.user_id).map((row) => [row.user_id!, row.id]))
+    const zoneOf = new Map(groups.map((row) => [row.id, row.timezone]))
+
+    for (const note of notes) {
+      const link = linkNotification(note, { activity, comments, invites, nudges, emailOf, participantOfUser, zoneOf })
+      if (!link) continue
+      await sql.query(
+        `update notifications set actor_participant_id = $1, payload = $2 where id = $3 and actor_participant_id is null`,
+        [link.actorId, JSON.stringify(link.payload), note.id],
+      )
+      filled += 1
+    }
+  }
+  const left = await sql.query<{ count: string }>(`select count(*) as count from notifications where actor_participant_id is null`)
+  const leftNull = Number(left[0]?.count ?? 0)
+  if (filled > 0 || leftNull > 0) console.log(`Notification actor backfill: filled ${filled}, left ${leftNull} without an actor`)
+  return { filled, leftNull }
+}
+
+function linkNotification(
+  note: { user_id: string; kind: string; title: string; body: string; group_id: string | null; created_at: unknown },
+  data: {
+    activity: { group_id: string; actor_participant_id: string | null; kind: string; payload: string; created_at: unknown }[]
+    comments: { id: string; group_id: string; author_participant_id: string; body: string; created_at: unknown }[]
+    invites: { group_id: string; email: string | null; created_by_user_id: string; created_at: unknown }[]
+    nudges: { group_id: string; from_user_id: string; to_participant_id: string; nudge_date: string }[]
+    emailOf: Map<string, string>
+    participantOfUser: Map<string, string>
+    zoneOf: Map<string, string>
+  },
+): { actorId: string; payload: Record<string, unknown> } | null {
+  if (!note.group_id) return null
+  if (note.kind === 'comment') {
+    const split = note.body.indexOf(': ')
+    if (split < 0) return null
+    const text = note.body.slice(split + 2)
+    const matches = data.comments.filter((comment) => comment.group_id === note.group_id && comment.body.slice(0, 140) === text && near(comment.created_at, note.created_at))
+    const comment = only(matches)
+    return comment ? { actorId: comment.author_participant_id, payload: { commentId: comment.id } } : null
+  }
+  if (note.kind === 'invite') {
+    const email = data.emailOf.get(note.user_id)
+    if (!email) return null
+    const matches = data.invites.filter((invite) => invite.group_id === note.group_id && invite.email === email && near(invite.created_at, note.created_at))
+    const invite = only(matches)
+    const actorId = invite ? data.participantOfUser.get(invite.created_by_user_id) : null
+    return actorId ? { actorId, payload: {} } : null
+  }
+  if (note.kind === 'nudge') {
+    const recipient = data.participantOfUser.get(note.user_id)
+    const zone = data.zoneOf.get(note.group_id)
+    if (!recipient || !zone) return null
+    const day = calendarDay(note.created_at, zone)
+    if (!day) return null
+    const matches = data.nudges.filter((nudge) => nudge.group_id === note.group_id && nudge.to_participant_id === recipient && nudge.nudge_date === day)
+    const nudge = only(matches)
+    const actorId = nudge ? data.participantOfUser.get(nudge.from_user_id) : null
+    return actorId ? { actorId, payload: { toId: recipient } } : null
+  }
+  if (note.kind !== 'group') return null
+  const activityKind = note.title === 'Settlement' ? 'settlement.created'
+    : note.body.includes(' added an expense for ') ? 'expense.created'
+    : note.body.endsWith(' edited an expense') ? 'expense.updated'
+    : note.body.endsWith(' deleted an expense') ? 'expense.deleted'
+    : null
+  if (!activityKind) return null
+  let matches = data.activity.filter((row) => row.group_id === note.group_id && row.kind === activityKind && row.actor_participant_id && near(row.created_at, note.created_at))
+  if (activityKind.startsWith('expense.') && note.title && !/ (added|edited|deleted) an expense$/.test(note.title)) {
+    const titled = matches.filter((row) => payloadRecord(row.payload).description === note.title)
+    if (titled.length > 0) matches = titled
+  }
+  const event = only(matches)
+  if (!event?.actor_participant_id) return null
+  const payload = payloadRecord(event.payload)
+  if (activityKind === 'settlement.created') {
+    if (typeof payload.fromId !== 'string' || typeof payload.toId !== 'string') return null
+    return { actorId: event.actor_participant_id, payload: { settlementId: payload.settlementId, fromId: payload.fromId, toId: payload.toId, minor: payload.minor } }
+  }
+  if (typeof payload.expenseId !== 'string') return null
+  return { actorId: event.actor_participant_id, payload: { expenseId: payload.expenseId, description: payload.description } }
+}
+
+function calendarDay(value: unknown, timeZone: string): string | null {
+  const ms = timeMs(value)
+  if (!Number.isFinite(ms)) return null
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms))
+}
+
 export async function migrateCurrencies(sql: Sql): Promise<{ currencies: number; rates: number }> {
   const currencies = await sql.query<{ id: string }>(
     `update expenses set original_currency = (select settlement_currency from groups where groups.id = expenses.group_id)

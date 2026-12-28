@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { createLocalJWKSet, exportJWK, SignJWT } from 'jose'
 import { createApp } from './app.ts'
 import { createMemorySql } from './db.ts'
+import { migrateNotificationActors } from './migrate.ts'
 import { createVerifier, hashNonce } from './oauth.ts'
 import { sessionFor } from './testkit.ts'
 import { APPLE_REVOKE_URL, APPLE_TOKEN_URL } from './apple.ts'
@@ -231,6 +232,50 @@ describe('account deletion', () => {
     expect(stored.some((summary) => summary === "Alex added Anna's Chilis")).toBe(true)
     expect(stored.some((summary) => /Renamed Person/.test(summary))).toBe(false)
     expect(stored.some((summary) => /Maya/.test(summary))).toBe(false)
+  })
+
+  it('backfills a legacy notification, then scrubs the name when its author deletes', async () => {
+    const sql = await createMemorySql()
+    const { app } = createApp(sql, { now: () => NOW, dev: true, rateFor: async () => '1' })
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const maya = as(await sessionFor(app, 'maya@example.com'))
+    const alex = as(await sessionFor(app, 'alex@example.com'))
+    const created = (await maya('POST', '/api/groups', { name: 'Cabin', currency: 'USD', timezone: 'UTC' })).json
+    const groupId = created.group.id as string
+    const link = (await maya('POST', `/api/groups/${groupId}/invite-link`)).json.token as string
+    expect((await alex('POST', `/api/invites/${link}/accept`)).status).toBe(200)
+    const detail = (await maya('GET', `/api/groups/${groupId}`)).json
+    const mayaId = detail.members.find((m: { name: string }) => m.name === 'Maya').id as string
+    const alexId = detail.members.find((m: { name: string }) => m.name === 'Alex').id as string
+    expect((await maya('POST', `/api/groups/${groupId}/expenses`, {
+      description: 'Firewood', date: '2026-10-27', originalMinor: 2000, originalCurrency: 'USD',
+      payers: [{ participantId: mayaId, minor: 2000 }], split: { type: 'equal', participantIds: [mayaId, alexId] },
+    })).status).toBe(200)
+    const before = await sql.query<{ id: string; title: string; body: string }>(
+      `select id, title, body from notifications where group_id = $1 and title = 'Firewood'`,
+      [groupId],
+    )
+    expect(before).toHaveLength(1)
+    await sql.query(`update notifications set actor_participant_id = null, payload = null where id = $1`, [before[0]!.id])
+    const filled = await migrateNotificationActors(sql)
+    expect(filled.filled).toBeGreaterThan(0)
+    const backfilled = await sql.query<{ title: string; body: string; actor_participant_id: string | null }>(
+      `select title, body, actor_participant_id from notifications where id = $1`,
+      [before[0]!.id],
+    )
+    expect(backfilled[0]).toMatchObject({ title: before[0]!.title, body: before[0]!.body, actor_participant_id: mayaId })
+    expect((await maya('POST', '/api/me/delete', {})).status).toBe(200)
+    const notes = (await alex('GET', '/api/notifications')).json as { title: string; body: string }[]
+    const stored = await sql.query<{ title: string; body: string }>(`select title, body from notifications where id = $1`, [before[0]!.id])
+    expect([...notes.flatMap((row) => [row.title, row.body]), stored[0]!.title, stored[0]!.body].join('\n')).not.toMatch(/Maya/)
+    expect(stored[0]!.body).toContain('Deleted user added an expense')
   })
 
   it('scrubs every earlier name after a renamed member deletes', async () => {

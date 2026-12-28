@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PGlite } from '@electric-sql/pglite'
 import { FIXED_CATEGORIES } from '@divvy/domain'
-import { inferSplit, migrateCurrencies, migrateSplitStorage } from './migrate.ts'
+import { inferSplit, migrateCurrencies, migrateNotificationActors, migrateSplitStorage } from './migrate.ts'
 import type { Sql } from './db.ts'
 import { createApp } from './app.ts'
 
@@ -178,4 +178,32 @@ describe('migration to split storage (design v2)', () => {
       rmSync(root, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it('adds nullable notification actor columns and leaves an unlinked legacy row null', async () => {
+    const db = new PGlite()
+    const marker = v2Schema.indexOf('-- Account deletion:')
+    expect(marker).toBeGreaterThan(0)
+    const deletionSql = v2Schema.slice(marker, v2Schema.indexOf('-- Payment links:'))
+    expect(deletionSql).toMatch(/alter table notifications add column if not exists actor_participant_id text;/)
+    expect(deletionSql).toMatch(/alter table notifications add column if not exists payload text;/)
+    expect(deletionSql).not.toMatch(/drop |delete |update |not null/i)
+    await db.exec(v2Schema.slice(0, marker))
+    await db.query(`insert into users (id, email, display_name) values ('u1','alex@example.com','Alex')`)
+    await db.query(`insert into notifications (id, user_id, kind, title, body) values ('n1','u1','group','Simplify debts','Alex turned simplify on')`)
+    await db.exec(v2Schema)
+    await db.exec(v2Schema)
+    const sql = wrap(db)
+    const row = (await sql.query<{ actor_participant_id: string | null; payload: string | null; title: string; body: string }>(
+      `select actor_participant_id, payload, title, body from notifications where id = 'n1'`,
+    ))[0]
+    expect(row).toMatchObject({ actor_participant_id: null, payload: null, title: 'Simplify debts', body: 'Alex turned simplify on' })
+    const first = await migrateNotificationActors(sql)
+    const second = await migrateNotificationActors(sql)
+    expect(first.leftNull).toBe(1)
+    expect(second.filled).toBe(0)
+    expect((await sql.query(`select title, body, actor_participant_id from notifications where id = 'n1'`))[0]).toMatchObject({
+      title: 'Simplify debts', body: 'Alex turned simplify on', actor_participant_id: null,
+    })
+    await db.close()
+  })
 })
