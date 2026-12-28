@@ -1,4 +1,5 @@
-import { formatMoney, splitFromStored } from '@divvy/domain'
+import * as Clipboard from 'expo-clipboard'
+import { formatMoney, payOpening, splitFromStored } from '@divvy/domain'
 import { editConflict } from './flows/errors'
 import { joinedFeedback } from './flows/composer'
 import { draftFromSpec, majorString } from './flows/split'
@@ -1022,14 +1023,80 @@ function Ledger({
     return () => sub.remove()
   }, [])
 
+  async function copyPayText(text: string): Promise<boolean> {
+    try {
+      if (Platform.OS === 'web') {
+        const clip = (globalThis as { navigator?: { clipboard?: { writeText(value: string): Promise<void> } } }).navigator?.clipboard
+        if (!clip) return false
+        await clip.writeText(text)
+        return true
+      }
+      await Clipboard.setStringAsync(text)
+      return true
+    } catch { return false }
+  }
+
   function openPayLink(row: PayRow, payment: Payment) {
     if (!detail) return
+    if (row.copyText) {
+      const contact = row.copyText
+      void copyPayText(contact).then((ok) => {
+        showToast(ok ? `Copied ${contact} for Zelle` : `Couldn’t copy. Zelle contact: ${contact}`)
+      })
+      return
+    }
     const payee = detail.members.find((m) => m.id === payment.toId)
     pendingPay.current = { provider: row.provider as PayProvider, groupId: detail.group.id, fromId: payment.fromId, toId: payment.toId, payeeName: payee?.name ?? 'them', minor: payment.minor, currency: detail.currency, openedAt: Date.now(), left: false }
-    Linking.openURL(row.url).catch(() => {
+    const ua = Platform.OS === 'web' ? (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent : undefined
+    const opening = payOpening(row, { native: Platform.OS !== 'web', userAgent: ua })
+    const fail = () => {
       pendingPay.current = null
       showToast(`Couldn’t open ${row.label}. Pay another way, then record it here.`)
+    }
+    const open = (url: string) => {
+      // A phone browser: the app link has to replace this page, or the new tab is left blank when Venmo takes over.
+      if (Platform.OS === 'web' && opening.sameTab) {
+        const loc = (globalThis as { location?: { href: string } }).location
+        if (!loc) return Promise.reject(new Error('no location'))
+        loc.href = url
+        if (opening.fallback) {
+          setTimeout(() => {
+            const doc = (globalThis as { document?: { visibilityState?: string } }).document
+            if (doc?.visibilityState === 'visible') loc.href = opening.fallback!
+          }, 1400)
+        }
+        return Promise.resolve()
+      }
+      return Linking.openURL(url)
+    }
+    open(opening.url).catch(() => {
+      if (opening.fallback) return open(opening.fallback).catch(fail)
+      fail()
     })
+  }
+
+  async function toggleSimplify() {
+    if (!detail || busyKey) return
+    const next = detail.group.simplify === false
+    setBusyKey('simplify')
+    try {
+      await call(token, `/api/groups/${detail.group.id}`, { method: 'PATCH', body: JSON.stringify({ simplify: next }) })
+      await refresh(detail.group.id)
+    } catch (reason) {
+      const code = (reason as { code?: string }).code
+      const message = reason instanceof Error ? reason.message : 'Could not update simplify'
+      if (code === 'CONFIRM' && !next) {
+        const ok = Platform.OS === 'web'
+          ? (globalThis as { confirm?: (text: string) => boolean }).confirm?.(message) === true
+          : await new Promise<boolean>((resolve) => Alert.alert('Turn simplify off?', message, [{ text: 'Cancel', style: 'cancel', onPress: () => resolve(false) }, { text: 'Turn off', style: 'destructive', onPress: () => resolve(true) }]))
+        if (ok) {
+          try {
+            await call(token, `/api/groups/${detail.group.id}`, { method: 'PATCH', body: JSON.stringify({ simplify: false, confirm: true }) })
+            await refresh(detail.group.id)
+          } catch (again) { showToast(again instanceof Error ? again.message : message) }
+        }
+      } else showToast(message)
+    } finally { setBusyKey(null) }
   }
 
   async function savePayNames(pay: Record<PayProvider, string | null>) {
@@ -1476,7 +1543,8 @@ function Ledger({
         ) : undefined}
         footer={<InviteCard url={inviteUrl} onShare={shareLink} />}
         onBack={() => { stepBack() }} onSwitcher={() => setSwitcher(true)} onShare={shareLink}
-        onOpenExpense={(id) => { setHistory(null); setPhoto(undefined); setPhotoError(null); setExpenseId(id); leaveGroupList('expense') }} onSettle={() => leaveGroupList('settle')} onActivity={() => leaveGroupList('groupActivity')} onAdd={() => setAdding({ edit: null })} />
+        onOpenExpense={(id) => { setHistory(null); setPhoto(undefined); setPhotoError(null); setExpenseId(id); leaveGroupList('expense') }} onSettle={() => leaveGroupList('settle')} onActivity={() => leaveGroupList('groupActivity')} onAdd={() => setAdding({ edit: null })}
+        onToggleSimplify={() => { void toggleSimplify() }} simplifyBusy={busyKey === 'simplify'} />
     )
   }
 
@@ -1529,7 +1597,7 @@ function Ledger({
   )
 }
 
-const v2scroll = { padding: 18, paddingTop: contentTopGap(Platform.OS), paddingBottom: 110 }
+const v2scroll = { padding: 18, paddingTop: contentTopGap(Platform.OS), paddingBottom: 156 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },

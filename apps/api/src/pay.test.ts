@@ -32,6 +32,9 @@ describe('payment names', () => {
     expect(saved.status).toBe(200)
     expect(saved.json.pay).toEqual({ venmo: 'maya-rios', paypal: 'mayarios', cashapp: 'mayarios' })
     expect((await maya('GET', '/api/home')).json.you.pay).toEqual({ venmo: 'maya-rios', paypal: 'mayarios', cashapp: 'mayarios' })
+    const zelle = await maya('PATCH', '/api/me', { pay: { zelle: '+1 (415) 555-0134' } })
+    expect(zelle.status).toBe(200)
+    expect(zelle.json.pay).toEqual({ venmo: 'maya-rios', paypal: 'mayarios', cashapp: 'mayarios', zelle: '4155550134' })
   })
 
   it('changes only what is sent, and clears with null or empty text', async () => {
@@ -46,7 +49,7 @@ describe('payment names', () => {
   it('rejects bad handles, unknown apps and bad shapes, and a bad one changes nothing', async () => {
     const { maya } = await twoPeople()
     await maya('PATCH', '/api/me', { pay: { venmo: 'maya-rios' } })
-    for (const pay of [{ venmo: 'abc' }, { venmo: 'has space' }, { paypal: 'a_b' }, { cashapp: '1234' }, { zelle: 'maya' }, { venmo: 5 }, 'venmo', ['venmo'], { venmo: 'valid-name', cashapp: 'bad name' }]) {
+    for (const pay of [{ venmo: 'abc' }, { venmo: 'has space' }, { paypal: 'a_b' }, { cashapp: '1234' }, { zelle: 'maya' }, { zelle: '12345' }, { wise: 'maya' }, { venmo: 5 }, 'venmo', ['venmo'], { venmo: 'valid-name', cashapp: 'bad name' }]) {
       const res = await maya('PATCH', '/api/me', { pay })
       expect(res.status, JSON.stringify(pay)).toBe(400)
       expect(res.json.error.code).toBe('BAD_HANDLE')
@@ -101,7 +104,7 @@ describe('payment names', () => {
 })
 
 describe('payment names migration', () => {
-  it('only adds three nullable columns to users, keeps every existing row, and is safe to run twice', async () => {
+  it('only adds nullable payment columns to users, keeps every existing row, and is safe to run twice', async () => {
     const { PGlite } = await import('@electric-sql/pglite')
     const full = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')
     const marker = full.indexOf('-- Payment links:')
@@ -115,8 +118,8 @@ describe('payment names migration', () => {
     await db.exec(full)
     const after = (await db.query<Record<string, unknown>>(`select * from users`)).rows
     expect(after).toHaveLength(1)
-    const { venmo_handle, paypal_handle, cashapp_handle, ...kept } = after[0]!
-    expect([venmo_handle, paypal_handle, cashapp_handle]).toEqual([null, null, null])
+    const { venmo_handle, paypal_handle, cashapp_handle, zelle_handle, ...kept } = after[0]!
+    expect([venmo_handle, paypal_handle, cashapp_handle, zelle_handle]).toEqual([null, null, null, null])
     expect(kept).toEqual(before[0])
   })
 })

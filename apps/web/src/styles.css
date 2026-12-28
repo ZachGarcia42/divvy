@@ -7,20 +7,20 @@
   font-family: "Plus Jakarta Sans", "Segoe UI", sans-serif;
   font-size: 16px;
   line-height: 1.45;
-  --bg: #f4f6fb;
-  --glow: rgba(79, 70, 229, 0.09);
-  --ink: #12141c;
-  --muted: #5c6578;
-  --line: #e6e9f2;
+  --bg: #f3f5f2;
+  --glow: rgba(15, 118, 110, 0.10);
+  --ink: #12201a;
+  --muted: #5c6c64;
+  --line: #e3e8e3;
   --card: #fff;
-  --hover: #f7f8fc;
-  --nav-hover: #f3f4f8;
-  --nav-active: #eceef5;
+  --hover: #f7faf8;
+  --nav-hover: #eef4f1;
+  --nav-active: #e4eeea;
   --header: rgba(255, 255, 255, 0.92);
   --input: #fff;
-  --input-line: #d8dee9;
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
+  --input-line: #d5ddd8;
+  --accent: #0f766e;
+  --accent-hover: #0b5c56;
   --good: #0f9f6e;
   --bad: #e11d48;
   --good-bg: #ecfbf4;
@@ -47,20 +47,20 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #101218;
-  --glow: rgba(129, 140, 248, 0.16);
-  --ink: #f3f5fb;
-  --muted: #a8b0c0;
-  --line: #2c3446;
-  --card: #1a2030;
-  --hover: #242b3d;
-  --nav-hover: #242b3d;
-  --nav-active: #2e364a;
-  --header: rgba(16, 18, 24, 0.92);
-  --input: #121722;
-  --input-line: #3a445c;
-  --accent: #6366f1;
-  --accent-hover: #818cf8;
+  --bg: #101614;
+  --glow: rgba(45, 212, 191, 0.14);
+  --ink: #f3f7f5;
+  --muted: #a8b6b0;
+  --line: #2a3833;
+  --card: #17211d;
+  --hover: #1d2a25;
+  --nav-hover: #1d2a25;
+  --nav-active: #24332d;
+  --header: rgba(16, 22, 20, 0.92);
+  --input: #121a17;
+  --input-line: #3a4a44;
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
   --good: #34d399;
   --bad: #fb7185;
   --good-bg: #12352c;
@@ -222,7 +222,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
   padding: 14px 18px;
   font-weight: 800;
   cursor: pointer;
-  box-shadow: 0 12px 28px rgba(79, 70, 229, 0.35);
+  box-shadow: 0 12px 28px rgba(15, 118, 110, 0.28);
 }
 .fab:hover { background: var(--accent-hover); }
 .sheet-backdrop {
@@ -390,6 +390,55 @@ legend { font-weight: 700; padding: 0 6px; }
 .login .panel { width: min(440px, 100%); }
 .login h1 { display: flex; align-items: center; gap: 10px; font-size: 36px; margin: 0; }
 .lede { margin: 0; color: var(--muted); }
+.simplify-card {
+  background: var(--preview-bg, #f3faf7);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 14px 16px;
+  display: grid;
+  gap: 8px;
+}
+.simplify-card h3 { margin: 0; font-size: 17px; }
+.simplify-card p { margin: 0; }
+.simplify-example { display: grid; gap: 8px; }
+.simplify-panel {
+  display: grid;
+  gap: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+.simplify-panel.on { background: #e7f5f1; border-color: #cfe3db; }
+.simplify-pill {
+  justify-self: start;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--hover);
+  border-radius: 999px;
+  padding: 4px 8px;
+}
+.simplify-pill.on { color: var(--accent); background: #d5efe8; }
+.simplify-pay { display: flex; justify-content: space-between; gap: 12px; font-weight: 750; }
+.simplify-pay strong { font-variant-numeric: tabular-nums; }
+.simplify-panel.on .simplify-pay strong { color: var(--accent); }
+.simplify-down { text-align: center; color: var(--accent); font-weight: 800; line-height: 1; }
+.simplify-outcome { margin: 2px 2px 0; color: var(--muted); font-weight: 600; }
+:root[data-theme="dark"] .simplify-panel.on { background: #12352c; border-color: #1c6b4e; }
+:root[data-theme="dark"] .simplify-pill.on { background: #1c6b4e; color: #d1fae5; }
+.pay-row { display: grid; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.pay-row:first-of-type { border-top: 0; }
+.pay-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.balance-hero {
+  background: var(--accent);
+  color: white;
+  border-radius: 24px;
+  padding: 20px 22px;
+}
+.balance-hero .kicker, .balance-hero .muted, .balance-hero .ahead, .balance-hero .owed { color: white; }
 @media (max-width: 800px) {
   .chart-layout { grid-template-columns: 1fr; }
   .donut-wrap { margin: 0 auto; }

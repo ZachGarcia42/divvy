@@ -35,7 +35,7 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 
   // 2. Your own names: Account → Payment names, validation and save.
   await p.goto(base); await id(`group-${gid}`).click({ timeout: 8000 }).catch(() => {}); await id('tab-account').click()
-  check('Account has a Payment names row that says none are set', /Add Venmo, PayPal or Cash App/.test(await id('pay-names-summary').innerText()))
+  check('Account has a Payment names row that says none are set', /Add Venmo, PayPal, Cash App or Zelle/.test(await id('pay-names-summary').innerText()))
   await id('pay-names-row').click(); await id('paynames-venmo').waitFor()
   await id('paynames-venmo').fill('abc'); await id('paynames-paypal').fill('pay pal'); await id('paynames-cashapp').fill('1234')
   await id('paynames-save').click(); await p.waitForTimeout(300)
@@ -51,13 +51,21 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
   check('Maya saved her names', setMaya.status === 200)
   await goSettle()
   check('three pay rows for a USD group', (await id('pay-venmo').count()) === 1 && (await id('pay-paypal').count()) === 1 && (await id('pay-cashapp').count()) === 1)
+  check('Zelle is the muted missing row until Maya adds it', (await id('pay-zelle').count()) === 0 && /hasn’t added Zelle/.test(await id('pay-missing-zelle').innerText()))
+  const setZelle = await mayaApi('/api/me', 'PATCH', { pay: { zelle: 'maya@example.com' } })
+  check('Maya saved a Zelle email', setZelle.status === 200 && setZelle.json.pay.zelle === 'maya@example.com')
+  await goSettle()
+  check('Zelle row copies the saved contact', /maya@example.com · copies for Zelle/.test(await id('pay-zelle').innerText()))
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await id('pay-zelle').click(); await p.waitForTimeout(300)
+  check('tapping Zelle copies the contact and records nothing', (await p.evaluate(() => navigator.clipboard.readText())) === 'maya@example.com' && /Copied maya@example.com for Zelle/.test(await id('toast').innerText()) && (await settlementsOf()) === 0)
   check('Venmo row says what it opens', /@maya-r · opens Venmo with \$42\.50 filled in/.test(await id('pay-venmo').innerText()))
   check('ghost button reads "I paid another way · Record $42.50"', /I paid another way · Record \$42\.50/.test(await id(`record-${you}-${mayaId}`).innerText()))
   check('no brand logos: rows hold text only', (await p.locator('[data-testid^="pay-"] img').count()) === 0)
 
   // 4. Links
   await id('pay-venmo').click(); await p.waitForTimeout(200)
-  check('Venmo opens the web pay page with amount, note and private audience', opened.at(-1) === 'https://account.venmo.com/pay?txn=pay&recipients=%2Cmaya-r&amount=42.50&note=Divvy%3A%20Tahoe&audience=private', opened.at(-1))
+  check('Venmo opens the public pay link with recipient, amount, note and private audience', opened.at(-1) === 'https://venmo.com/maya-r?txn=pay&amount=42.50&note=Divvy%3A%20Tahoe&audience=private', opened.at(-1))
   await id('pay-paypal').click(); await p.waitForTimeout(200)
   check('PayPal opens paypal.me with amount and currency', opened.at(-1) === 'https://paypal.me/mayar/42.50USD', opened.at(-1))
   await id('pay-cashapp').click(); await p.waitForTimeout(200)

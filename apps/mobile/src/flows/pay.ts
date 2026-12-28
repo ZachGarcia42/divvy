@@ -1,15 +1,25 @@
 // Settle-up payment links: which buttons to show, what each says, and when to ask "did you send it?".
 // Divvy never moves money and never learns the outcome: the only thing that records a payment is the person tapping Record.
-import { PAY_LABELS, PAY_PROVIDERS, formatMoney, payLinksFor, payNote, providerSupports, type PayHandles, type PayProvider } from '@divvy/domain'
+import { PAY_LABELS, PAY_PROVIDERS, formatMoney, payLinksFor, payNote, providerSupports, zelleDisplay, type PayHandles, type PayProvider } from '@divvy/domain'
 
 /** Coloured initial squares, not brand logos. */
 export const PAY_TILE: Record<PayProvider, { initial: string; color: string }> = {
   venmo: { initial: 'V', color: '#3d95ce' },
   paypal: { initial: 'P', color: '#003087' },
   cashapp: { initial: '$', color: '#00a63e' },
+  zelle: { initial: 'Z', color: '#6d1ed4' },
 }
 
-export type PayRow = { provider: PayProvider; label: string; handleText: string; sub: string; url: string; opensWith: string }
+export type PayRow = {
+  provider: PayProvider; label: string; handleText: string; sub: string; opensWith: string
+  /** The https link. On a computer this is what opens. */
+  url: string
+  /** The app's own link, when the provider has one that fills in the payment. */
+  appUrl: string | null
+  webUrl: string | null
+  /** Set when the row copies this text instead of opening a link. Zelle has no payment link. */
+  copyText: string | null
+}
 export type PayRows = {
   rows: PayRow[]
   /** Apps this currency allows that the payee hasn't set up, in display order. */
@@ -19,6 +29,7 @@ export type PayRows = {
 }
 
 export function handleText(provider: PayProvider, handle: string): string {
+  if (provider === 'zelle') return zelleDisplay(handle)
   return provider === 'venmo' ? `@${handle}` : provider === 'paypal' ? `paypal.me/${handle}` : `$${handle}`
 }
 
@@ -35,9 +46,27 @@ export function payRowsFor(handles: PayHandles | null | undefined, minor: number
       handleText: handleText(link.provider, handle),
       sub: `${handleText(link.provider, handle)} · opens ${link.provider === 'venmo' && link.noteIncluded ? `Venmo with ${money} filled in` : `with ${money}`}`,
       url: link.url,
+      appUrl: link.appUrl,
+      webUrl: link.webUrl,
+      copyText: null,
       opensWith: money,
     }
   })
+  const zelle = handles?.zelle
+  if (zelle && providerSupports('zelle', currency) && Number.isInteger(minor) && minor > 0) {
+    const shown = zelleDisplay(zelle)
+    rows.push({
+      provider: 'zelle',
+      label: PAY_LABELS.zelle,
+      handleText: shown,
+      sub: `${shown} · copies for Zelle`,
+      url: '',
+      appUrl: null,
+      webUrl: null,
+      copyText: zelle,
+      opensWith: formatMoney(minor, currency),
+    })
+  }
   const have = new Set((handles ? PAY_PROVIDERS.filter((provider) => handles[provider]) : []))
   const missing = allowed.filter((provider) => !have.has(provider))
   return { rows, missing, nothing: allowed.every((provider) => !have.has(provider)) }
