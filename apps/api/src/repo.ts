@@ -367,8 +367,8 @@ export class Repo {
 
   /** Your own saved payment names. */
   private async payHandlesOf(userId: string): Promise<PayHandles> {
-    const row = await this.one<{ venmo_handle: string | null; paypal_handle: string | null; cashapp_handle: string | null }>(
-      `select venmo_handle, paypal_handle, cashapp_handle from users where id = $1`,
+    const row = await this.one<{ venmo_handle: string | null; paypal_handle: string | null; cashapp_handle: string | null; zelle_handle: string | null }>(
+      `select venmo_handle, paypal_handle, cashapp_handle, zelle_handle from users where id = $1`,
       [userId],
     )
     return payHandlesFromRow(row)
@@ -2556,7 +2556,7 @@ export class Repo {
 
   private async memberRows(groupId: string) {
     return this.sql.query<MemberRow>(
-      `select p.id, p.display_name, p.email, p.user_id, m.removed_at, m.default_weight, m.muted, u.venmo_handle, u.paypal_handle, u.cashapp_handle
+      `select p.id, p.display_name, p.email, p.user_id, m.removed_at, m.default_weight, m.muted, u.venmo_handle, u.paypal_handle, u.cashapp_handle, u.zelle_handle
        from memberships m join participants p on p.id = m.participant_id
        left join users u on u.id = p.user_id
        where m.group_id = $1 order by p.display_name`,
@@ -2830,16 +2830,17 @@ function publicGroup(group: GroupRow) {
 
 type MemberRow = {
   id: string; display_name: string; email: string | null; user_id: string | null; removed_at: string | null; default_weight: number | null; muted: boolean
-  venmo_handle?: string | null; paypal_handle?: string | null; cashapp_handle?: string | null
+  venmo_handle?: string | null; paypal_handle?: string | null; cashapp_handle?: string | null; zelle_handle?: string | null
 }
 
-const PAY_COLUMNS: Record<PayProvider, string> = { venmo: 'venmo_handle', paypal: 'paypal_handle', cashapp: 'cashapp_handle' }
+const PAY_COLUMNS: Record<PayProvider, string> = { venmo: 'venmo_handle', paypal: 'paypal_handle', cashapp: 'cashapp_handle', zelle: 'zelle_handle' }
 
-function payHandlesFromRow(row: { venmo_handle?: string | null; paypal_handle?: string | null; cashapp_handle?: string | null } | null | undefined): PayHandles {
+function payHandlesFromRow(row: { venmo_handle?: string | null; paypal_handle?: string | null; cashapp_handle?: string | null; zelle_handle?: string | null } | null | undefined): PayHandles {
   const out: PayHandles = {}
   if (row?.venmo_handle) out.venmo = row.venmo_handle
   if (row?.paypal_handle) out.paypal = row.paypal_handle
   if (row?.cashapp_handle) out.cashapp = row.cashapp_handle
+  if (row?.zelle_handle) out.zelle = row.zelle_handle
   return out
 }
 

@@ -27,7 +27,7 @@ export type Member = {
   hasAccount: boolean
   removed: boolean
   defaultWeight: number | null
-  pay?: { venmo?: string; paypal?: string; cashapp?: string }
+  pay?: { venmo?: string; paypal?: string; cashapp?: string; zelle?: string }
 }
 
 export type Expense = {

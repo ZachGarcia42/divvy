@@ -16,8 +16,20 @@ describe('settle-up pay rows', () => {
     expect(rows[0]!.appUrl).toBe('venmo://paycharge?txn=pay&recipients=maya-r&amount=42.50&note=Divvy%3A%20Lisbon&audience=private')
     expect(rows[0]!.webUrl).toBe('https://account.venmo.com/payment-link?txn=pay&recipients=maya-r&amount=42.50&note=Divvy%3A%20Lisbon&audience=private')
     expect(rows[1]!.appUrl).toBeNull()
-    expect(missing).toEqual([])
+    expect(missing).toEqual(['zelle'])
     expect(nothing).toBe(false)
+  })
+
+  it('adds a Zelle row that copies the saved email or phone, and hides Zelle outside US dollars', () => {
+    const withZelle = payRowsFor({ ...maya, zelle: '4155550134' }, 4250, 'USD', 'Lisbon')
+    expect(withZelle.rows.map((r) => r.provider)).toEqual(['venmo', 'paypal', 'cashapp', 'zelle'])
+    expect(withZelle.rows[3]).toMatchObject({ label: 'Zelle', handleText: '(415) 555-0134', copyText: '4155550134', sub: '(415) 555-0134 · copies for Zelle', url: '' })
+    expect(withZelle.missing).toEqual([])
+    const email = payRowsFor({ zelle: 'maya@example.com' }, 1000, 'USD', 'T')
+    expect(email.rows).toHaveLength(1)
+    expect(email.rows[0]!.copyText).toBe('maya@example.com')
+    expect(email.nothing).toBe(false)
+    expect(payRowsFor({ zelle: 'maya@example.com' }, 1000, 'EUR', 'T').nothing).toBe(true)
   })
 
   it('hides Venmo and Cash App outside US dollars but keeps PayPal with the currency code', () => {
@@ -28,7 +40,7 @@ describe('settle-up pay rows', () => {
   })
 
   it('reports the apps the payee has not set up, and when there are none at all', () => {
-    expect(payRowsFor({ paypal: 'mayar' }, 1000, 'USD', 'T').missing).toEqual(['venmo', 'cashapp'])
+    expect(payRowsFor({ paypal: 'mayar' }, 1000, 'USD', 'T').missing).toEqual(['venmo', 'cashapp', 'zelle'])
     const none = payRowsFor({}, 1000, 'USD', 'T')
     expect(none.rows).toEqual([])
     expect(none.nothing).toBe(true)
@@ -44,6 +56,8 @@ describe('settle-up pay rows', () => {
   it('formats handles for display', () => {
     expect(handleText('venmo', 'a-b')).toBe('@a-b')
     expect(handleText('cashapp', 'ab')).toBe('$ab')
+    expect(handleText('zelle', '4155550134')).toBe('(415) 555-0134')
+    expect(handleText('zelle', 'maya@example.com')).toBe('maya@example.com')
   })
 })
 

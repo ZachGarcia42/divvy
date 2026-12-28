@@ -1,4 +1,5 @@
-import { PAY_FIELD, PAY_LABELS, PAY_PROVIDERS, SIMPLIFY_COPY, SIMPLIFY_EXAMPLE, calendarDateInTimeZone, checkHandle, computeShares, formatMoney, parseMajor, payLinksFor, payNote, payOpening, savingsText, simplifySavings, splitPhrase, startingSplit, type PayHandles, type PayLink, type PayProvider, type SplitSpec } from '@divvy/domain'
+import { PAY_FIELD, PAY_LABELS, PAY_PROVIDERS, SIMPLIFY_COPY, SIMPLIFY_EXAMPLE, calendarDateInTimeZone, checkHandle, computeShares, formatMoney, parseMajor, payNote, payOpening, savingsText, simplifySavings, splitPhrase, startingSplit, type PayHandles, type PayLink, type PayProvider, type SplitSpec } from '@divvy/domain'
+import { payRowsFor } from './pay-rows.ts'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiError, type GroupDetail } from './api.ts'
@@ -298,6 +299,7 @@ function GroupPage() {
   const { id = '' } = useParams()
   const [detail, setDetail] = useState<GroupDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
   const [personName, setPersonName] = useState('')
   const [chartBody, setChartBody] = useState<ChartResponse | null>(null)
   const [chartError, setChartError] = useState<string | null>(null)
@@ -347,7 +349,7 @@ function GroupPage() {
         {detail.payments.length === 0 && <p className="muted">This group is settled.</p>}
         {detail.payments.map((payment) => {
           const payee = detail.members.find((member) => member.id === payment.toId)
-          const links = payment.fromId === detail.yourParticipantId ? payLinksFor(payee?.pay, payment.minor, detail.currency, payNote(detail.group.name)) : []
+          const pay = payment.fromId === detail.yourParticipantId ? payRowsFor(payee?.pay, payment.minor, detail.currency, detail.group.name) : null
           return (
           <div className="pay-row" key={`${payment.fromId}-${payment.toId}`}>
             <div className="row">
@@ -361,15 +363,26 @@ function GroupPage() {
                 <Link to={`/people/${payment.fromId === detail.yourParticipantId ? payment.toId : payment.fromId}`}>All groups</Link>
               </span>
             </div>
-            {links.length > 0 && (
+            {pay && !pay.nothing && (
               <div className="pay-links">
-                {links.map((link) => (
-                  <button key={link.provider} className="secondary" type="button" onClick={() => openPayLink(link)}>
-                    Pay with {PAY_LABELS[link.provider]} · {formatMoney(payment.minor, detail.currency)}
+                {pay.rows.map((row) => (
+                  <button key={row.provider} className="secondary" type="button" onClick={() => {
+                    if (row.copyText) {
+                      void navigator.clipboard.writeText(row.copyText).then(() => setCopied(`Copied ${row.copyText} for Zelle`)).catch(() => setCopied(`Couldn’t copy. Zelle contact: ${row.copyText}`))
+                      return
+                    }
+                    openPayLink({ provider: row.provider, url: row.url, appUrl: row.appUrl, webUrl: row.webUrl, handle: '', amount: '', noteIncluded: false })
+                  }}>
+                    {row.copyText ? `Copy ${row.handleText} for Zelle` : `Pay with ${row.label} · ${formatMoney(payment.minor, detail.currency)}`}
                   </button>
+                ))}
+                {pay.missing.map((provider) => (
+                  <span key={provider} className="muted">{names.get(payment.toId)} hasn’t added {PAY_LABELS[provider]}</span>
                 ))}
               </div>
             )}
+            {pay?.nothing && <p className="muted">{names.get(payment.toId)} hasn’t added payment names. Pay another way, then record it.</p>}
+            {copied && <p className="muted">{copied}</p>}
           </div>
           )
         })}
@@ -775,13 +788,13 @@ function SettingsPage({ me }: { me: Me }) {
   const [name, setName] = useState(me.displayName)
   const [currency, setCurrency] = useState(me.homeCurrency)
   const [saved, setSaved] = useState(false)
-  const [pay, setPay] = useState<Record<PayProvider, string>>({ venmo: me.pay?.venmo ?? '', paypal: me.pay?.paypal ?? '', cashapp: me.pay?.cashapp ?? '' })
+  const [pay, setPay] = useState<Record<PayProvider, string>>({ venmo: me.pay?.venmo ?? '', paypal: me.pay?.paypal ?? '', cashapp: me.pay?.cashapp ?? '', zelle: me.pay?.zelle ?? '' })
   const [payError, setPayError] = useState<string | null>(null)
   const [paySaved, setPaySaved] = useState(false)
   useEffect(() => {
     api<{ you: { pay?: PayHandles } }>('/api/home').then((home) => {
       const savedPay = home.you.pay ?? {}
-      setPay({ venmo: savedPay.venmo ?? '', paypal: savedPay.paypal ?? '', cashapp: savedPay.cashapp ?? '' })
+      setPay({ venmo: savedPay.venmo ?? '', paypal: savedPay.paypal ?? '', cashapp: savedPay.cashapp ?? '', zelle: savedPay.zelle ?? '' })
     }).catch(() => undefined)
   }, [])
   const [theme, setTheme] = useState<ThemeChoice>(() => themeChoice())
@@ -810,7 +823,7 @@ function SettingsPage({ me }: { me: Me }) {
       <button className="primary" type="submit">Save</button>
       {saved && <p>Saved. Charts in other currencies convert into this one.</p>}
       <h2>Payment names</h2>
-      <p className="muted">People in your groups use these to open Venmo, PayPal or Cash App with the amount filled in. Divvy never moves the money.</p>
+      <p className="muted">People in your groups use these to open Venmo, PayPal or Cash App, or to copy your Zelle email or phone. Divvy never moves the money.</p>
       {PAY_PROVIDERS.map((provider) => (
         <label key={provider}>{PAY_FIELD[provider].label}
           <input value={pay[provider]} placeholder={PAY_FIELD[provider].placeholder} autoCapitalize="none" autoCorrect="off" onChange={(event) => { setPay((current) => ({ ...current, [provider]: event.target.value })); setPaySaved(false) }} />

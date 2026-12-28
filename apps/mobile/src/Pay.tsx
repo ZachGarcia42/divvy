@@ -34,10 +34,10 @@ export function PayRowsSection({ payeeName, pay, onOpen }: { payeeName: string; 
   return (
     <>
       {pay.rows.map((row) => (
-        <Pressable key={row.provider} style={s.row} onPress={() => onOpen(row)} accessibilityRole="link" accessibilityLabel={`Pay ${first} with ${row.label}, opens ${row.label} with ${row.opensWith}`} testID={`pay-${row.provider}`}>
+        <Pressable key={row.provider} style={s.row} onPress={() => onOpen(row)} accessibilityRole={row.copyText ? 'button' : 'link'} accessibilityLabel={row.copyText ? `Copy ${first}'s Zelle contact, ${row.handleText}` : `Pay ${first} with ${row.label}, opens ${row.label} with ${row.opensWith}`} testID={`pay-${row.provider}`}>
           <Tile provider={row.provider} />
           <View style={s.grow}><Text style={s.name}>{row.label}</Text><Text style={s.sub}>{row.sub}</Text></View>
-          <Text style={s.out} accessible={false}>↗</Text>
+          <Text style={s.out} accessible={false}>{row.copyText ? '⧉' : '↗'}</Text>
         </Pressable>
       ))}
       {pay.missing.map((provider) => (
@@ -54,7 +54,7 @@ export function PayNudge({ onAdd }: { onAdd: () => void }) {
   return (
     <View style={s.nudge} testID="pay-nudge">
       <Text style={s.nudgeTitle}>Get paid in one tap</Text>
-      <Text style={s.nudgeBody}>Add your Venmo, PayPal or Cash App name and friends get a pay button with the amount filled in.</Text>
+      <Text style={s.nudgeBody}>Add your Venmo, PayPal, Cash App or Zelle and friends get a pay button with the amount filled in.</Text>
       <Pressable style={s.btn} onPress={onAdd} accessibilityRole="button" testID="pay-nudge-add"><Text style={s.btnText}>Add payment names</Text></Pressable>
     </View>
   )
@@ -63,14 +63,14 @@ export function PayNudge({ onAdd }: { onAdd: () => void }) {
 /** One-line summary for the Account row. */
 export function paySummary(pay: PayHandles | undefined): string {
   const names = PAY_PROVIDERS.filter((provider) => pay?.[provider]).map((provider) => PAY_LABELS[provider])
-  return names.length === 0 ? 'Add Venmo, PayPal or Cash App so friends can pay you' : names.join(' · ')
+  return names.length === 0 ? 'Add Venmo, PayPal, Cash App or Zelle so friends can pay you' : names.join(' · ')
 }
 
-const PREFIX: Record<PayProvider, string> = { venmo: '@', paypal: 'paypal.me/', cashapp: '$' }
+const PREFIX: Record<PayProvider, string> = { venmo: '@', paypal: 'paypal.me/', cashapp: '$', zelle: '' }
 
 /** Account → Payment names. Every field is optional; empty clears it. */
 export function PaymentNamesScreen({ initial, onSave, onDone }: { initial: PayHandles; onSave: (pay: Record<PayProvider, string | null>) => Promise<void>; onDone: () => void }) {
-  const [values, setValues] = useState<Record<PayProvider, string>>({ venmo: initial.venmo ?? '', paypal: initial.paypal ?? '', cashapp: initial.cashapp ?? '' })
+  const [values, setValues] = useState<Record<PayProvider, string>>({ venmo: initial.venmo ?? '', paypal: initial.paypal ?? '', cashapp: initial.cashapp ?? '', zelle: initial.zelle ?? '' })
   const [errors, setErrors] = useState<Partial<Record<PayProvider, string>>>({})
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
@@ -124,7 +124,7 @@ export function PaymentNamesScreen({ initial, onSave, onDone }: { initial: PayHa
           <Text style={[s.hint, errors[provider] ? { color: C.red } : null]} testID={`paynames-${provider}-hint`}>{errors[provider] ?? PAY_FIELD[provider].hint}</Text>
         </View>
       ))}
-      <Text style={s.hint}>Venmo and Cash App buttons only appear in groups that use US dollars.</Text>
+      <Text style={s.hint}>Venmo, Cash App and Zelle only appear in groups that use US dollars. Zelle copies the email or phone; it has no pay link.</Text>
       {failed && <Text style={[s.hint, { color: C.red }]} testID="paynames-error">{failed}</Text>}
       <Pressable style={[s.btn, { marginTop: 22 }, saving && { opacity: 0.6 }]} disabled={saving} onPress={() => { void save() }} accessibilityRole="button" accessibilityState={{ busy: saving, disabled: saving }} testID="paynames-save">
         <Text style={s.btnText}>{saving ? 'Saving…' : 'Save'}</Text>

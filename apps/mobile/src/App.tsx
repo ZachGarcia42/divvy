@@ -1,3 +1,4 @@
+import * as Clipboard from 'expo-clipboard'
 import { formatMoney, payOpening, splitFromStored } from '@divvy/domain'
 import { editConflict } from './flows/errors'
 import { joinedFeedback } from './flows/composer'
@@ -1022,8 +1023,28 @@ function Ledger({
     return () => sub.remove()
   }, [])
 
+  async function copyPayText(text: string): Promise<boolean> {
+    try {
+      if (Platform.OS === 'web') {
+        const clip = (globalThis as { navigator?: { clipboard?: { writeText(value: string): Promise<void> } } }).navigator?.clipboard
+        if (!clip) return false
+        await clip.writeText(text)
+        return true
+      }
+      await Clipboard.setStringAsync(text)
+      return true
+    } catch { return false }
+  }
+
   function openPayLink(row: PayRow, payment: Payment) {
     if (!detail) return
+    if (row.copyText) {
+      const contact = row.copyText
+      void copyPayText(contact).then((ok) => {
+        showToast(ok ? `Copied ${contact} for Zelle` : `Couldn’t copy. Zelle contact: ${contact}`)
+      })
+      return
+    }
     const payee = detail.members.find((m) => m.id === payment.toId)
     pendingPay.current = { provider: row.provider as PayProvider, groupId: detail.group.id, fromId: payment.fromId, toId: payment.toId, payeeName: payee?.name ?? 'them', minor: payment.minor, currency: detail.currency, openedAt: Date.now(), left: false }
     const ua = Platform.OS === 'web' ? (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent : undefined

@@ -41,7 +41,7 @@ export {
 } from './fx.ts'
 export { settleItemizedBill, sharesFromItems, type DraftItem } from './itemization.ts'
 export {
-  PAY_FIELD, PAY_LABELS, PAY_PROVIDERS, payAmountText, assertHandle, buildPayLink, checkHandle, payLinksFor, payNote, payOpening, providerSupports,
+  PAY_FIELD, PAY_LABELS, PAY_PROVIDERS, payAmountText, assertHandle, buildPayLink, checkHandle, normalizeZelle, payLinksFor, payNote, payOpening, providerSupports, zelleDisplay,
   type PayHandles, type PayLink, type PayOpening, type PayProvider,
 } from './pay.ts'
 export { SIMPLIFY_COPY, SIMPLIFY_EXAMPLE, savingsText, simplifySavings } from './simplify.ts'
