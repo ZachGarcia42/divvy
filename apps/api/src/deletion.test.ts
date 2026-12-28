@@ -79,15 +79,50 @@ describe('account deletion', () => {
     const invite = async () => (await alex('POST', `/api/groups/${groupId}/invite-link`)).json.token as string
     expect((await maya('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
     expect((await sam('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    const before = (await alex('GET', `/api/groups/${groupId}`)).json.members as { id: string; name: string }[]
+    const mayaId = before.find((m) => m.name === 'Maya')!.id
+    const samId = before.find((m) => m.name === 'Sam')!.id
     expect((await maya('POST', '/api/me/delete', {})).status).toBe(200)
     now = new Date('2026-10-28T15:00:00Z')
     expect((await sam('POST', '/api/me/delete', {})).status).toBe(200)
-    const names = ((await alex('GET', `/api/groups/${groupId}`)).json.members as { name: string; deleted?: boolean }[])
-      .filter((m) => m.deleted).map((m) => m.name).sort()
-    expect(names).toEqual(['Deleted user 1', 'Deleted user 2'])
-    const again = ((await alex('GET', `/api/groups/${groupId}`)).json.members as { name: string; deleted?: boolean }[])
-      .filter((m) => m.deleted).map((m) => m.name).sort()
-    expect(again).toEqual(['Deleted user 1', 'Deleted user 2'])
+    const labeled = (await alex('GET', `/api/groups/${groupId}`)).json.members as { id: string; name: string; deleted?: boolean }[]
+    expect(labeled.find((m) => m.id === mayaId)?.name).toBe('Deleted user 1')
+    expect(labeled.find((m) => m.id === samId)?.name).toBe('Deleted user 2')
+    const again = (await alex('GET', `/api/groups/${groupId}`)).json.members as { id: string; name: string }[]
+    expect(again.find((m) => m.id === mayaId)?.name).toBe('Deleted user 1')
+    expect(again.find((m) => m.id === samId)?.name).toBe('Deleted user 2')
+  })
+
+  it('numbers deleted members by clock time when weekday names would sort the other way', async () => {
+    // Wednesday then Thursday: Date#toString() sorts Thu before Wed, so a string compare would swap the labels.
+    const sql = await createMemorySql()
+    let now = new Date('2026-10-28T15:00:00Z')
+    const { app } = createApp(sql, { now: () => now, dev: true, rateFor: async () => '1' })
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const alex = as(await sessionFor(app, 'alex@example.com'))
+    const maya = as(await sessionFor(app, 'maya@example.com'))
+    const sam = as(await sessionFor(app, 'sam@example.com'))
+    const created = (await alex('POST', '/api/groups', { name: 'House', currency: 'USD', timezone: 'UTC' })).json
+    const groupId = created.group.id as string
+    const invite = async () => (await alex('POST', `/api/groups/${groupId}/invite-link`)).json.token as string
+    expect((await maya('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    expect((await sam('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    const before = (await alex('GET', `/api/groups/${groupId}`)).json.members as { id: string; name: string }[]
+    const mayaId = before.find((m) => m.name === 'Maya')!.id
+    const samId = before.find((m) => m.name === 'Sam')!.id
+    expect((await maya('POST', '/api/me/delete', {})).status).toBe(200)
+    now = new Date('2026-10-29T15:00:00Z')
+    expect((await sam('POST', '/api/me/delete', {})).status).toBe(200)
+    const labeled = (await alex('GET', `/api/groups/${groupId}`)).json.members as { id: string; name: string }[]
+    expect(labeled.find((m) => m.id === mayaId)?.name).toBe('Deleted user 1')
+    expect(labeled.find((m) => m.id === samId)?.name).toBe('Deleted user 2')
   })
 
   it('deletes a sole-member group and keeps a multi-member group the deleted user created', async () => {

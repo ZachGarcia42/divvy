@@ -92,6 +92,13 @@ function assertSupportedCurrency(code: string) {
 }
 
 const newId = () => randomUUID()
+/** PGlite (and postgres) hand back timestamptz as Date; String(date) is weekday-first and must not be used for ordering. */
+const isoTimestamp = (value: unknown): string | null => {
+  if (value == null || value === '') return null
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
+  const parsed = new Date(String(value))
+  return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toISOString()
+}
 const newToken = () => randomBytes(32).toString('base64url')
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 // A code is hashed with its own login row's token hash, so the same 6 digits never hash alike twice.
@@ -2665,7 +2672,7 @@ export class Repo {
   private labeledMembers(members: MemberRow[]) {
     const labels = deletedMemberLabels(members.map((member) => ({
       id: member.id,
-      deletedAt: member.deleted_at ? String(member.deleted_at) : null,
+      deletedAt: isoTimestamp(member.deleted_at),
     })))
     return members.map((member) => labels.has(member.id) ? { ...member, display_name: labels.get(member.id)! } : member)
   }
@@ -2940,7 +2947,7 @@ function publicGroup(group: GroupRow) {
 }
 
 type MemberRow = {
-  id: string; display_name: string; email: string | null; user_id: string | null; deleted_at?: string | null; removed_at: string | null; default_weight: number | null; muted: boolean
+  id: string; display_name: string; email: string | null; user_id: string | null; deleted_at?: string | Date | null; removed_at: string | null; default_weight: number | null; muted: boolean
   venmo_handle?: string | null; paypal_handle?: string | null; cashapp_handle?: string | null; zelle_handle?: string | null
 }
 

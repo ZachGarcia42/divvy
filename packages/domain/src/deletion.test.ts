@@ -31,4 +31,17 @@ describe('account deletion copy', () => {
     expect(labels.get('tie-a')).toBe('Deleted user 3')
     expect(labels.get('tie-b')).toBe('Deleted user 4')
   })
+
+  it('orders by actual deletion time even when Date strings start with weekday names', () => {
+    // Date.prototype.toString() is weekday-first: "Thu..." < "Wed...", which is the reverse of clock order.
+    const wednesday = String(new Date('2026-10-28T15:00:00Z'))
+    const thursday = String(new Date('2026-10-29T15:00:00Z'))
+    expect(wednesday.localeCompare(thursday)).toBeGreaterThan(0)
+    const labels = deletedMemberLabels([
+      { id: 'wed', deletedAt: wednesday },
+      { id: 'thu', deletedAt: thursday },
+    ])
+    expect(labels.get('wed')).toBe('Deleted user 1')
+    expect(labels.get('thu')).toBe('Deleted user 2')
+  })
 })

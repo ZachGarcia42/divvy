@@ -35,7 +35,11 @@ export function deletedMemberLabels(
 ): Map<string, string> {
   const deleted = members
     .filter((member) => member.deletedAt)
-    .sort((a, b) => a.deletedAt!.localeCompare(b.deletedAt!) || a.id.localeCompare(b.id))
+    .sort((a, b) => {
+      const delta = Date.parse(a.deletedAt!) - Date.parse(b.deletedAt!)
+      const byTime = Number.isNaN(delta) ? a.deletedAt!.localeCompare(b.deletedAt!) : delta
+      return byTime || a.id.localeCompare(b.id)
+    })
   const labels = new Map<string, string>()
   if (deleted.length === 1) {
     labels.set(deleted[0]!.id, 'Deleted user')
