@@ -400,7 +400,35 @@ legend { font-weight: 700; padding: 0 6px; }
 }
 .simplify-card h3 { margin: 0; font-size: 17px; }
 .simplify-card p { margin: 0; }
-.simplify-example { display: grid; gap: 4px; background: var(--card); border-radius: 12px; padding: 10px 12px; }
+.simplify-example { display: grid; gap: 8px; }
+.simplify-panel {
+  display: grid;
+  gap: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+.simplify-panel.on { background: #e7f5f1; border-color: #cfe3db; }
+.simplify-pill {
+  justify-self: start;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: var(--hover);
+  border-radius: 999px;
+  padding: 4px 8px;
+}
+.simplify-pill.on { color: var(--accent); background: #d5efe8; }
+.simplify-pay { display: flex; justify-content: space-between; gap: 12px; font-weight: 750; }
+.simplify-pay strong { font-variant-numeric: tabular-nums; }
+.simplify-panel.on .simplify-pay strong { color: var(--accent); }
+.simplify-down { text-align: center; color: var(--accent); font-weight: 800; line-height: 1; }
+.simplify-outcome { margin: 2px 2px 0; color: var(--muted); font-weight: 600; }
+:root[data-theme="dark"] .simplify-panel.on { background: #12352c; border-color: #1c6b4e; }
+:root[data-theme="dark"] .simplify-pill.on { background: #1c6b4e; color: #d1fae5; }
 .pay-row { display: grid; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
 .pay-row:first-of-type { border-top: 0; }
 .pay-links { display: flex; flex-wrap: wrap; gap: 8px; }

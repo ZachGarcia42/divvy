@@ -42,9 +42,20 @@ function SimplifyNote({ detail }: { detail: GroupDetail }) {
       <h3>{SIMPLIFY_COPY.title}</h3>
       <p>{SIMPLIFY_COPY.lead}</p>
       <div className="simplify-example">
-        <div>{SIMPLIFY_COPY.beforeLabel}: Ana → Ben · {money}, Ben → Cleo · {money}</div>
-        <div>{SIMPLIFY_COPY.afterLabel}: Ana → Cleo · {money}</div>
-        <p className="muted">{SIMPLIFY_EXAMPLE.outcome}</p>
+        <div className="simplify-panel">
+          <span className="simplify-pill">{SIMPLIFY_COPY.beforeLabel} · {SIMPLIFY_EXAMPLE.before.length} payments</span>
+          {SIMPLIFY_EXAMPLE.before.map((edge) => (
+            <div className="simplify-pay" key={`${edge.from}-${edge.to}`}><span>{edge.from} → {edge.to}</span><strong>{money}</strong></div>
+          ))}
+        </div>
+        <div className="simplify-down" aria-hidden="true">↓</div>
+        <div className="simplify-panel on">
+          <span className="simplify-pill on">{SIMPLIFY_COPY.afterLabel} · {SIMPLIFY_EXAMPLE.after.length} payment</span>
+          {SIMPLIFY_EXAMPLE.after.map((edge) => (
+            <div className="simplify-pay" key={`${edge.from}-${edge.to}`}><span>{edge.from} → {edge.to}</span><strong>{money}</strong></div>
+          ))}
+        </div>
+        <p className="simplify-outcome">{SIMPLIFY_EXAMPLE.outcome}</p>
       </div>
       <p><strong>{SIMPLIFY_COPY.promise}</strong></p>
       {savings && <p className="ahead">{savingsText(savings)}</p>}

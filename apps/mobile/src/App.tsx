@@ -1597,7 +1597,7 @@ function Ledger({
   )
 }
 
-const v2scroll = { padding: 18, paddingTop: contentTopGap(Platform.OS), paddingBottom: 110 }
+const v2scroll = { padding: 18, paddingTop: contentTopGap(Platform.OS), paddingBottom: 156 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },

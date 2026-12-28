@@ -50,11 +50,28 @@ export function SimplifyCard({ detail, onToggle, busy }: { detail: GroupDetail; 
           <Text style={s.title} accessibilityRole="header">{SIMPLIFY_COPY.title}</Text>
           <Text style={s.lead}>{SIMPLIFY_COPY.lead}</Text>
           <View style={s.example}>
-            <Text style={s.exLine}>{SIMPLIFY_COPY.beforeLabel}: Ana → Ben {money}, Ben → Cleo {money}</Text>
-            <Text style={s.exLine}>{SIMPLIFY_COPY.afterLabel}: Ana → Cleo {money}</Text>
+            <View style={s.panel}>
+              <Text style={s.pill}>{SIMPLIFY_COPY.beforeLabel} · {SIMPLIFY_EXAMPLE.before.length} payments</Text>
+              {SIMPLIFY_EXAMPLE.before.map((edge) => (
+                <View key={`${edge.from}-${edge.to}`} style={s.payRow}>
+                  <Text style={s.payWho}>{edge.from} → {edge.to}</Text>
+                  <Text style={s.payAmt}>{money}</Text>
+                </View>
+              ))}
+            </View>
+            <Text style={s.down} accessible={false}>↓</Text>
+            <View style={[s.panel, s.panelOn]}>
+              <Text style={[s.pill, s.pillOn]}>{SIMPLIFY_COPY.afterLabel} · {SIMPLIFY_EXAMPLE.after.length} payment</Text>
+              {SIMPLIFY_EXAMPLE.after.map((edge) => (
+                <View key={`${edge.from}-${edge.to}`} style={s.payRow}>
+                  <Text style={s.payWho}>{edge.from} → {edge.to}</Text>
+                  <Text style={[s.payAmt, s.payAmtOn]}>{money}</Text>
+                </View>
+              ))}
+            </View>
             <Text style={s.outcome}>{SIMPLIFY_EXAMPLE.outcome}</Text>
           </View>
-          <Text style={[s.promise, { paddingRight: 132 }]}>{SIMPLIFY_COPY.promise}</Text>
+          <Text style={s.promise}>{SIMPLIFY_COPY.promise}</Text>
           {savings && <Text style={s.savings} testID="simplify-savings">{savingsText(savings)}</Text>}
           <Pressable style={s.done} onPress={dismiss} accessibilityRole="button" testID="simplify-got-it">
             <Text style={s.doneText}>{SIMPLIFY_COPY.done}</Text>
@@ -78,10 +95,17 @@ const s = StyleSheet.create({
   card: { backgroundColor: T.soft, borderWidth: 1, borderColor: T.mint, borderRadius: 20, padding: 14, gap: 6 },
   title: { fontSize: 17, fontWeight: '900', color: T.ink, letterSpacing: -0.3 },
   lead: { fontSize: 14, lineHeight: 20, color: T.body, fontWeight: '500' },
-  example: { backgroundColor: T.card, borderRadius: 14, padding: 12, marginTop: 4 },
-  exLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 0.8, textTransform: 'uppercase', color: T.muted },
-  exLine: { fontSize: 15, fontWeight: '800', color: T.ink, marginTop: 3, fontVariant: ['tabular-nums'] },
-  outcome: { fontSize: 13, color: T.body, fontWeight: '600', marginTop: 8 },
+  example: { gap: 8, marginTop: 6 },
+  panel: { backgroundColor: T.card, borderWidth: 1, borderColor: '#e3e8e3', borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10, gap: 6 },
+  panelOn: { backgroundColor: '#e7f5f1', borderColor: T.mint },
+  pill: { alignSelf: 'flex-start', fontSize: 11, fontWeight: '800', letterSpacing: 0.7, textTransform: 'uppercase', color: T.muted, backgroundColor: '#f3f5f2', borderRadius: 999, paddingVertical: 4, paddingHorizontal: 8, overflow: 'hidden' },
+  pillOn: { color: T.teal, backgroundColor: '#d5efe8' },
+  payRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 28 },
+  payWho: { fontSize: 15, fontWeight: '800', color: T.ink, flexShrink: 1 },
+  payAmt: { fontSize: 15, fontWeight: '800', color: T.ink, fontVariant: ['tabular-nums'] },
+  payAmtOn: { color: T.teal },
+  down: { alignSelf: 'center', color: T.teal, fontSize: 16, fontWeight: '900', lineHeight: 18 },
+  outcome: { fontSize: 13.5, lineHeight: 19, color: T.body, fontWeight: '600', marginTop: 2, paddingHorizontal: 2 },
   promise: { fontSize: 14, lineHeight: 20, color: T.ink, fontWeight: '700' },
   savings: { fontSize: 13.5, color: T.teal, fontWeight: '800' },
   done: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', paddingHorizontal: 4 },
