@@ -1,0 +1,290 @@
+import { exportPKCS8, generateKeyPair } from 'jose'
+import { describe, expect, it } from 'vitest'
+import { createLocalJWKSet, exportJWK, SignJWT } from 'jose'
+import { createApp } from './app.ts'
+import { createMemorySql } from './db.ts'
+import { createVerifier, hashNonce } from './oauth.ts'
+import { sessionFor } from './testkit.ts'
+import { APPLE_REVOKE_URL, APPLE_TOKEN_URL } from './apple.ts'
+
+const NOW = new Date('2026-10-27T15:00:00Z')
+
+describe('account deletion', () => {
+  it('warns about unsettled balances, keeps remaining members’ cents, and lets them settle with Deleted user', async () => {
+    const sql = await createMemorySql()
+    const app = createApp(sql, { now: () => NOW, dev: true, rateFor: async () => '1' }).app
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const alexTok = await sessionFor(app, 'alex@example.com')
+    const mayaTok = await sessionFor(app, 'maya@example.com')
+    const alex = as(alexTok)
+    const maya = as(mayaTok)
+    const created = (await alex('POST', '/api/groups', { name: 'Ski trip', currency: 'USD', timezone: 'UTC' })).json
+    const groupId = created.group.id as string
+    const link = (await alex('POST', `/api/groups/${groupId}/invite-link`)).json as { token: string }
+    expect((await maya('POST', `/api/invites/${link.token}/accept`)).status).toBe(200)
+    const detail = (await alex('GET', `/api/groups/${groupId}`)).json
+    const alexId = detail.members.find((m: { name: string }) => m.name === 'Alex').id
+    const mayaId = detail.members.find((m: { name: string }) => m.name === 'Maya').id
+    expect((await alex('POST', `/api/groups/${groupId}/expenses`, {
+      description: 'Lift tickets', date: '2026-10-27',
+      originalMinor: 4900, originalCurrency: 'USD',
+      payers: [{ participantId: alexId, minor: 4900 }],
+      split: { type: 'equal', participantIds: [alexId, mayaId] },
+    })).status).toBe(200)
+    const beforeMaya = (await maya('GET', `/api/groups/${groupId}`)).json.nets.find((n: { participantId: string }) => n.participantId === mayaId).netMinor
+    const preview = await alex('GET', '/api/me/deletion-preview')
+    expect(preview.status).toBe(200)
+    expect(preview.json.appleLinked).toBe(false)
+    expect(preview.json.balances).toEqual([expect.objectContaining({ groupName: 'Ski trip', currency: 'USD', netMinor: 2450 })])
+    expect((await alex('POST', '/api/me/delete', {})).status).toBe(200)
+    const after = (await maya('GET', `/api/groups/${groupId}`)).json
+    const deleted = after.members.find((m: { deleted?: boolean }) => m.deleted)
+    expect(deleted.name).toBe('Deleted user')
+    expect(deleted.pay).toBeUndefined()
+    expect(after.nets.find((n: { participantId: string }) => n.participantId === mayaId).netMinor).toBe(beforeMaya)
+    expect(after.nets.find((n: { participantId: string }) => n.participantId === alexId).netMinor).toBe(2450)
+    const settled = await maya('POST', `/api/groups/${groupId}/settlements`, { fromId: mayaId, toId: alexId, minor: 2450 })
+    expect(settled.status).toBe(200)
+    const done = (await maya('GET', `/api/groups/${groupId}`)).json
+    expect(done.nets.every((n: { netMinor: number }) => n.netMinor === 0)).toBe(true)
+    expect((await alex('GET', '/api/home')).status).toBe(401)
+  })
+
+  it('numbers two deleted members by deletion order and does not reshuffle later', async () => {
+    const sql = await createMemorySql()
+    let now = new Date('2026-10-27T15:00:00Z')
+    const { app } = createApp(sql, { now: () => now, dev: true, rateFor: async () => '1' })
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const alex = as(await sessionFor(app, 'alex@example.com'))
+    const mayaTok = await sessionFor(app, 'maya@example.com')
+    const samTok = await sessionFor(app, 'sam@example.com')
+    const maya = as(mayaTok)
+    const sam = as(samTok)
+    const created = (await alex('POST', '/api/groups', { name: 'House', currency: 'USD', timezone: 'UTC' })).json
+    const groupId = created.group.id as string
+    const invite = async () => (await alex('POST', `/api/groups/${groupId}/invite-link`)).json.token as string
+    expect((await maya('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    expect((await sam('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    expect((await maya('POST', '/api/me/delete', {})).status).toBe(200)
+    now = new Date('2026-10-28T15:00:00Z')
+    expect((await sam('POST', '/api/me/delete', {})).status).toBe(200)
+    const names = ((await alex('GET', `/api/groups/${groupId}`)).json.members as { name: string; deleted?: boolean }[])
+      .filter((m) => m.deleted).map((m) => m.name).sort()
+    expect(names).toEqual(['Deleted user 1', 'Deleted user 2'])
+    const again = ((await alex('GET', `/api/groups/${groupId}`)).json.members as { name: string; deleted?: boolean }[])
+      .filter((m) => m.deleted).map((m) => m.name).sort()
+    expect(again).toEqual(['Deleted user 1', 'Deleted user 2'])
+  })
+
+  it('deletes a sole-member group and keeps a multi-member group the deleted user created', async () => {
+    const { app } = createApp(await createMemorySql(), { now: () => NOW, dev: true, rateFor: async () => '1' })
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const alexTok = await sessionFor(app, 'alex@example.com')
+    const mayaTok = await sessionFor(app, 'maya@example.com')
+    const alex = as(alexTok)
+    const maya = as(mayaTok)
+    const solo = (await alex('POST', '/api/groups', { name: 'Solo', currency: 'USD', timezone: 'UTC' })).json.group.id as string
+    const shared = (await alex('POST', '/api/groups', { name: 'Shared', currency: 'USD', timezone: 'UTC' })).json
+    const link = (await alex('POST', `/api/groups/${shared.group.id}/invite-link`)).json.token as string
+    expect((await maya('POST', `/api/invites/${link}/accept`)).status).toBe(200)
+    const preview = await alex('GET', '/api/me/deletion-preview')
+    expect(preview.json.soloGroupCount).toBe(1)
+    expect((await alex('POST', '/api/me/delete', {})).status).toBe(200)
+    expect((await maya('GET', `/api/groups/${shared.group.id}`)).status).toBe(200)
+    expect((await maya('GET', `/api/groups/${solo}`)).status).toBeGreaterThanOrEqual(400)
+  })
+
+  it('invalidates a second device immediately, clears payment handles, and kills invite links', async () => {
+    const sql = await createMemorySql()
+    const { app } = createApp(sql, { now: () => NOW, dev: true, rateFor: async () => '1' })
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const phone = await sessionFor(app, 'alex@example.com')
+    const tablet = await sessionFor(app, 'alex@example.com')
+    const alex = as(phone)
+    await alex('PATCH', '/api/me', { pay: { venmo: 'alex-r', paypal: 'alexr', cashapp: 'alexr', zelle: 'alex@example.com' } })
+    const groupId = (await alex('POST', '/api/groups', { name: 'Trip', currency: 'USD', timezone: 'UTC' })).json.group.id as string
+    const invite = (await alex('POST', `/api/groups/${groupId}/invite-link`)).json.token as string
+    expect((await as(tablet)('GET', '/api/home')).status).toBe(200)
+    expect((await alex('POST', '/api/me/delete', {})).status).toBe(200)
+    expect((await as(tablet)('GET', '/api/home')).status).toBe(401)
+    expect((await as(phone)('GET', '/api/me')).json).toBeNull()
+    const row = (await sql.query<{ venmo_handle: string | null; email: string; display_name: string }>(
+      `select venmo_handle, paypal_handle, cashapp_handle, zelle_handle, email, display_name from users where display_name = 'Deleted user'`,
+    ))[0]
+    expect(row).toMatchObject({ venmo_handle: null, paypal_handle: null, cashapp_handle: null, zelle_handle: null, display_name: 'Deleted user' })
+    expect(row!.email).not.toBe('alex@example.com')
+    const preview = await app.request(`/api/invites/${invite}/preview`)
+    const body = await preview.json() as { status: string }
+    expect(body.status).not.toBe('valid')
+    const maya = as(await sessionFor(app, 'maya@example.com'))
+    expect((await maya('POST', `/api/invites/${invite}/accept`)).status).toBeGreaterThanOrEqual(400)
+  })
+})
+
+describe('re-sign-in after deletion', () => {
+  it('creates a fresh empty account for the same Google or Apple identity', async () => {
+    const { publicKey, privateKey } = await generateKeyPair('RS256')
+    const jwk = { ...(await exportJWK(publicKey)), kid: 'test', alg: 'RS256' }
+    const keys = createLocalJWKSet({ keys: [jwk] })
+    let jti = 0
+    const sign = (claims: Record<string, unknown>, iss: string, aud: string) => new SignJWT({ jti: `jti-${++jti}`, ...claims })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test' })
+      .setIssuer(iss)
+      .setAudience(aud)
+      .setIssuedAt(Math.floor(NOW.getTime() / 1000) - 10)
+      .setExpirationTime(Math.floor(NOW.getTime() / 1000) + 3600)
+      .sign(privateKey)
+    const sql = await createMemorySql()
+    const { app } = createApp(sql, {
+      now: () => NOW, dev: true, rateFor: async () => '1',
+      googleClientIds: 'web.apps.googleusercontent.com',
+      appleClientIds: 'app.divvy.ledger',
+      appleRevoker: async () => undefined,
+      verifiers: {
+        google: createVerifier('google', ['web.apps.googleusercontent.com'], { keys, now: () => NOW }),
+        apple: createVerifier('apple', ['app.divvy.ledger'], { keys, now: () => NOW }),
+      },
+    })
+    const post = (path: string, body: unknown, token?: string) => app.request(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-divvy-platform': 'ios', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    })
+    const google = await sign({ sub: 'g-del', email: 'gone@gmail.com', email_verified: true, name: 'Gone' }, 'https://accounts.google.com', 'web.apps.googleusercontent.com')
+    const first = await (await post('/api/auth/google', { idToken: google, platform: 'web' })).json() as { token: string; user: { id: string } }
+    await app.request('/api/groups', { method: 'POST', headers: { authorization: `Bearer ${first.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Old', currency: 'USD', timezone: 'UTC' }) })
+    expect((await post('/api/me/delete', {}, first.token)).status).toBe(200)
+    const google2 = await sign({ sub: 'g-del', email: 'gone@gmail.com', email_verified: true, name: 'Gone' }, 'https://accounts.google.com', 'web.apps.googleusercontent.com')
+    const again = await (await post('/api/auth/google', { idToken: google2, platform: 'web' })).json() as { token: string; user: { id: string } }
+    expect(again.user.id).not.toBe(first.user.id)
+    const home = await (await app.request('/api/home', { headers: { authorization: `Bearer ${again.token}` } })).json() as { groups: unknown[] }
+    expect(home.groups).toEqual([])
+
+    const RAW = 'raw-nonce-0123456789abcdef'
+    const apple = await sign({ sub: 'a-del', email: 'gone.apple@icloud.com', email_verified: 'true', nonce: hashNonce(RAW) }, 'https://appleid.apple.com', 'app.divvy.ledger')
+    const appleFirst = await (await post('/api/auth/apple', { identityToken: apple, nonce: RAW, platform: 'ios' })).json() as { token: string; user: { id: string } }
+    expect((await post('/api/me/delete', { appleAuthorizationCode: 'code', platform: 'ios' }, appleFirst.token)).status).toBe(200)
+    const apple2 = await sign({ sub: 'a-del', email: 'gone.apple@icloud.com', email_verified: 'true', nonce: hashNonce(RAW) }, 'https://appleid.apple.com', 'app.divvy.ledger')
+    const appleAgain = await (await post('/api/auth/apple', { identityToken: apple2, nonce: RAW, platform: 'ios' })).json() as { user: { id: string } }
+    expect(appleAgain.user.id).not.toBe(appleFirst.user.id)
+  })
+})
+
+describe('Apple token revocation on delete', () => {
+  it('exchanges the authorization code and revokes the token before deleting', async () => {
+    const { publicKey, privateKey } = await generateKeyPair('RS256')
+    const appleKey = await generateKeyPair('ES256', { extractable: true })
+    const pem = await exportPKCS8(appleKey.privateKey)
+    const jwk = { ...(await exportJWK(publicKey)), kid: 'test', alg: 'RS256' }
+    const keys = createLocalJWKSet({ keys: [jwk] })
+    let jti = 0
+    const sign = (claims: Record<string, unknown>) => new SignJWT({ jti: `jti-${++jti}`, nonce: hashNonce(RAW), ...claims })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test' })
+      .setIssuer('https://appleid.apple.com')
+      .setAudience('app.divvy.ledger')
+      .setIssuedAt(Math.floor(NOW.getTime() / 1000) - 10)
+      .setExpirationTime(Math.floor(NOW.getTime() / 1000) + 3600)
+      .sign(privateKey)
+    const RAW = 'raw-nonce-0123456789abcdef'
+    const calls: { url: string; body: string }[] = []
+    const appleFetch: typeof fetch = async (url, init) => {
+      calls.push({ url: String(url), body: String(init?.body ?? '') })
+      if (String(url) === APPLE_TOKEN_URL) {
+        return new Response(JSON.stringify({ refresh_token: 'r1', access_token: 'a1' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (String(url) === APPLE_REVOKE_URL) return new Response('', { status: 200 })
+      return new Response('no', { status: 404 })
+    }
+    const { app } = createApp(await createMemorySql(), {
+      now: () => NOW, dev: true, rateFor: async () => '1',
+      appleClientIds: 'app.divvy.ledger',
+      appleTeamId: 'TEAMID1234', appleKeyId: 'KEYID1234', applePrivateKey: pem,
+      appleFetch,
+      verifiers: { apple: createVerifier('apple', ['app.divvy.ledger'], { keys, now: () => NOW }) },
+    })
+    const tokenRes = await app.request('/api/auth/apple', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+      body: JSON.stringify({ identityToken: await sign({ sub: 'a-rev', email: 'rev@icloud.com', email_verified: 'true' }), nonce: RAW, platform: 'ios' }),
+    })
+    const session = await tokenRes.json() as { token: string }
+    const preview = await (await app.request('/api/me/deletion-preview', { headers: { authorization: `Bearer ${session.token}` } })).json() as { appleLinked: boolean }
+    expect(preview.appleLinked).toBe(true)
+    const missing = await app.request('/api/me/delete', {
+      method: 'POST', headers: { authorization: `Bearer ${session.token}`, 'content-type': 'application/json' }, body: JSON.stringify({}),
+    })
+    expect(missing.status).toBe(400)
+    expect((await missing.json() as { error: { code: string } }).error.code).toBe('APPLE_CONFIRMATION_REQUIRED')
+    expect((await app.request('/api/home', { headers: { authorization: `Bearer ${session.token}` } })).status).toBe(200)
+    const deleted = await app.request('/api/me/delete', {
+      method: 'POST', headers: { authorization: `Bearer ${session.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ appleAuthorizationCode: 'auth-code-1', platform: 'ios' }),
+    })
+    expect(deleted.status).toBe(200)
+    expect(calls.map((call) => call.url)).toEqual([APPLE_TOKEN_URL, APPLE_REVOKE_URL])
+    expect(calls[0]!.body).toContain('code=auth-code-1')
+    expect(calls[1]!.body).toContain('token=r1')
+    expect((await app.request('/api/home', { headers: { authorization: `Bearer ${session.token}` } })).status).toBe(401)
+  })
+
+  it('does not delete when Apple revoke fails', async () => {
+    const { publicKey, privateKey } = await generateKeyPair('RS256')
+    const appleKey = await generateKeyPair('ES256', { extractable: true })
+    const pem = await exportPKCS8(appleKey.privateKey)
+    const jwk = { ...(await exportJWK(publicKey)), kid: 'test', alg: 'RS256' }
+    const keys = createLocalJWKSet({ keys: [jwk] })
+    const RAW = 'raw-nonce-0123456789abcdef'
+    const sign = (claims: Record<string, unknown>) => new SignJWT({ jti: 'jti-fail', nonce: hashNonce(RAW), ...claims })
+      .setProtectedHeader({ alg: 'RS256', kid: 'test' })
+      .setIssuer('https://appleid.apple.com')
+      .setAudience('app.divvy.ledger')
+      .setIssuedAt(Math.floor(NOW.getTime() / 1000) - 10)
+      .setExpirationTime(Math.floor(NOW.getTime() / 1000) + 3600)
+      .sign(privateKey)
+    const { app } = createApp(await createMemorySql(), {
+      now: () => NOW, dev: true, rateFor: async () => '1',
+      appleClientIds: 'app.divvy.ledger',
+      appleTeamId: 'TEAMID1234', appleKeyId: 'KEYID1234', applePrivateKey: pem,
+      appleFetch: async () => new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 }),
+      verifiers: { apple: createVerifier('apple', ['app.divvy.ledger'], { keys, now: () => NOW }) },
+    })
+    const tokenRes = await app.request('/api/auth/apple', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+      body: JSON.stringify({ identityToken: await sign({ sub: 'a-fail', email: 'fail@icloud.com', email_verified: 'true' }), nonce: RAW, platform: 'ios' }),
+    })
+    const session = await tokenRes.json() as { token: string }
+    const failed = await app.request('/api/me/delete', {
+      method: 'POST', headers: { authorization: `Bearer ${session.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ appleAuthorizationCode: 'bad', platform: 'ios' }),
+    })
+    expect(failed.status).toBe(502)
+    expect((await app.request('/api/home', { headers: { authorization: `Bearer ${session.token}` } })).status).toBe(200)
+  })
+})

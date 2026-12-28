@@ -12,7 +12,7 @@ export type HomeGroup = {
 }
 export type Home = { you: { name: string; pay?: PayHandles }; groups: HomeGroup[] }
 /** Venmo / PayPal.me / Cash App names. Members only see these for people in their own groups. */
-export type Member = { id: string; name: string; removed: boolean; pay?: PayHandles }
+export type Member = { id: string; name: string; removed: boolean; deleted?: boolean; pay?: PayHandles }
 export type Expense = {
   id: string
   date: string

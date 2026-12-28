@@ -26,6 +26,7 @@ export type Member = {
   email: string | null
   hasAccount: boolean
   removed: boolean
+  deleted?: boolean
   defaultWeight: number | null
   pay?: { venmo?: string; paypal?: string; cashapp?: string; zelle?: string }
 }

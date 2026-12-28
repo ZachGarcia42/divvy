@@ -50,6 +50,7 @@ import {
   shareGapMessage,
   PAY_PROVIDERS,
   assertHandle,
+  deletedMemberLabels,
   type PayHandles,
   type PayProvider,
 } from '@divvy/domain'
@@ -274,7 +275,7 @@ export class Repo {
       const name = identity.name?.trim() ? identity.name.trim().slice(0, 60) : undefined
       if (identity.mayLink === false) {
         // Not allowed to take over an existing account by email; a new account is fine when the email is free.
-        const taken = await this.one<{ id: string }>(`select id from users where email = $1`, [email])
+        const taken = await this.one<{ id: string }>(`select id from users where email = $1 and deleted_at is null`, [email])
         if (taken) throw new LedgerError('EMAIL_IN_USE', 'An account already uses this email. Sign in the way you did before.')
       }
       const user = await this.ensureUser(email, name)
@@ -287,6 +288,7 @@ export class Repo {
       userId = winner!.user_id
     }
     const user = await this.mustUser(userId)
+    if (user.deleted_at) throw new LedgerError('UNAUTHENTICATED', 'Sign in')
     if (user.suspended_at) throw new LedgerError('SUSPENDED', 'This account is suspended')
     const session = await this.createSession(user.id)
     const claims = await this.claimRows(user.email)
@@ -315,6 +317,103 @@ export class Repo {
     await this.sql.query(`delete from sessions where token_hash = $1`, [hashToken(token)])
   }
 
+  /** What the confirm screen needs: open balances, solo-group count, and whether Apple must confirm. */
+  async deletionPreview(actor: Actor) {
+    const memberships = await this.sql.query<{ group_id: string }>(
+      `select group_id from memberships where participant_id = $1 and removed_at is null`,
+      [actor.participantId],
+    )
+    const balances: { groupId: string; groupName: string; currency: string; netMinor: number }[] = []
+    let soloGroupCount = 0
+    for (const membership of memberships) {
+      const members = (await this.memberRows(membership.group_id)).filter((member) => !member.removed_at)
+      if (members.length <= 1) {
+        soloGroupCount += 1
+        continue
+      }
+      const group = await this.mustGroup(membership.group_id)
+      const ledger = await this.loadLedger(membership.group_id)
+      const netMinor = participantNets(ledger.expenses, ledger.settlements).get(actor.participantId) ?? 0
+      if (netMinor !== 0) {
+        balances.push({ groupId: group.id, groupName: group.name, currency: group.settlement_currency, netMinor })
+      }
+    }
+    const apple = await this.one<{ ok: number }>(
+      `select 1 as ok from user_identities where user_id = $1 and provider = 'apple'`,
+      [actor.userId],
+    )
+    return { balances, soloGroupCount, appleLinked: Boolean(apple) }
+  }
+
+  /**
+   * Immediate account deletion. Shared-group expenses and settlements stay so nobody else's balances move.
+   * Solo groups (only this member left) are removed. Sessions, identities, payment handles and PII go now.
+   */
+  async deleteAccount(actor: Actor) {
+    const user = await this.mustUser(actor.userId)
+    if (user.deleted_at) return
+    const now = this.deps.now().toISOString()
+    const memberships = await this.sql.query<{ group_id: string }>(
+      `select group_id from memberships where participant_id = $1`,
+      [actor.participantId],
+    )
+    const solo: string[] = []
+    for (const membership of memberships) {
+      const others = await this.one<{ count: string }>(
+        `select count(*) as count from memberships where group_id = $1 and participant_id <> $2 and removed_at is null`,
+        [membership.group_id, actor.participantId],
+      )
+      if (Number(others?.count ?? 0) === 0) solo.push(membership.group_id)
+    }
+    const photoIds: string[] = []
+    await this.sql.tx(async (sql) => {
+      await sql.query(`delete from sessions where user_id = $1`, [actor.userId])
+      await sql.query(`delete from user_identities where user_id = $1`, [actor.userId])
+      await sql.query(`delete from notifications where user_id = $1`, [actor.userId])
+      await sql.query(`delete from magic_links where email = $1 or user_id = $2`, [user.email, actor.userId])
+      await sql.query(
+        `update invites set expires_at = $1, token = null where created_by_user_id = $2 and accepted_at is null`,
+        [now, actor.userId],
+      )
+      await sql.query(
+        `update users set email = $1, display_name = 'Deleted user', venmo_handle = null, paypal_handle = null,
+           cashapp_handle = null, zelle_handle = null, deleted_at = $2 where id = $3`,
+        [`deleted+${actor.userId}@deleted.invalid`, now, actor.userId],
+      )
+      await sql.query(
+        `update participants set display_name = 'Deleted user', email = null, deleted_at = $1 where id = $2`,
+        [now, actor.participantId],
+      )
+      for (const groupId of solo) {
+        const photos = await sql.query<{ id: string }>(
+          `select ph.id from expense_photos ph join expenses e on e.id = ph.expense_id where e.group_id = $1`,
+          [groupId],
+        )
+        photoIds.push(...photos.map((row) => row.id))
+        await this.wipeGroup(sql, groupId)
+      }
+    })
+    if (this.deps.photos) {
+      for (const id of photoIds) await this.deps.photos.remove(id).catch(() => undefined)
+    }
+  }
+
+  private async wipeGroup(sql: Sql, groupId: string) {
+    const expenses = await sql.query<{ id: string }>(`select id from expenses where group_id = $1`, [groupId])
+    for (const expense of expenses) {
+      await sql.query(`delete from images where expense_id = $1`, [expense.id])
+    }
+    await sql.query(`delete from expenses where group_id = $1`, [groupId])
+    await sql.query(`delete from settlements where group_id = $1`, [groupId])
+    await sql.query(`delete from comments where group_id = $1`, [groupId])
+    await sql.query(`delete from activity where group_id = $1`, [groupId])
+    await sql.query(`delete from invites where group_id = $1`, [groupId])
+    await sql.query(`delete from nudges where group_id = $1`, [groupId])
+    await sql.query(`delete from recurrences where group_id = $1`, [groupId])
+    await sql.query(`delete from notifications where group_id = $1`, [groupId])
+    await sql.query(`delete from groups where id = $1`, [groupId])
+  }
+
   async actorFromToken(token: string | null): Promise<Actor | null> {
     if (!token) return null
     const row = await this.one<{
@@ -323,10 +422,11 @@ export class Repo {
       display_name: string
       home_currency: string
       suspended_at: string | null
+      deleted_at: string | null
       participant_id: string
       expires_at: string
     }>(
-      `select u.id, u.email, u.display_name, u.home_currency, u.suspended_at, p.id as participant_id, s.expires_at
+      `select u.id, u.email, u.display_name, u.home_currency, u.suspended_at, u.deleted_at, p.id as participant_id, s.expires_at
        from sessions s
        join users u on u.id = s.user_id
        join participants p on p.user_id = u.id
@@ -334,6 +434,7 @@ export class Repo {
       [hashToken(token)],
     )
     if (!row || new Date(row.expires_at).getTime() < this.deps.now().getTime()) return null
+    if (row.deleted_at) return null
     if (row.suspended_at) throw new LedgerError('SUSPENDED', 'This account is suspended')
     return {
       userId: row.id,
@@ -474,7 +575,7 @@ export class Repo {
   async groupDetail(actor: Actor, groupId: string) {
     await this.requireMember(actor, groupId)
     const group = await this.mustGroup(groupId)
-    const members = await this.memberRows(groupId)
+    const members = this.labeledMembers(await this.memberRows(groupId))
     const ledger = await this.loadLedger(groupId)
     const nets = participantNets(ledger.expenses, ledger.settlements)
     const payments = suggestedPayments(ledger.expenses, ledger.settlements, group.simplify)
@@ -683,7 +784,7 @@ export class Repo {
     const youAreMember = !!mine && !mine.removed_at
     const invite = youAreMember ? raw! : await this.mustInvite(token)
     if (!youAreMember && !isGroupInvite(invite) && invite.email !== actor.email) throw new LedgerError('FORBIDDEN', 'This invite was sent to a different email')
-    const members = await this.memberRows(invite.group_id)
+    const members = this.labeledMembers(await this.memberRows(invite.group_id))
     const blockedIds = new Set(
       (await this.sql.query<{ user_id: string }>(
         `select case when blocker_user_id = $1 then blocked_user_id else blocker_user_id end as user_id
@@ -967,7 +1068,8 @@ export class Repo {
        values ($1,$2,$3,$4,$5,$6,$7)`,
       [id, groupId, date, input.fromId, input.toId, input.minor, (input.note ?? '').slice(0, 500)],
     )
-    const summary = `${await this.participantName(input.fromId)} paid ${await this.participantName(input.toId)} ${formatMoney(input.minor, group.settlement_currency)}`
+    const names = await this.labeledNameOf(groupId)
+    const summary = `${names.get(input.fromId) ?? await this.participantName(input.fromId)} paid ${names.get(input.toId) ?? await this.participantName(input.toId)} ${formatMoney(input.minor, group.settlement_currency)}`
     await this.activity(this.sql, groupId, actor.participantId, 'settlement.created', summary, { settlementId: id, minor: input.minor, fromId: input.fromId, toId: input.toId })
     await this.notifyGroup(groupId, actor.participantId, 'Settlement', summary)
     return { id }
@@ -1076,8 +1178,9 @@ export class Repo {
     const nonzero = lines.filter((line) => line.minor > 0)
     const currencies = new Set(nonzero.map((line) => line.currency))
     const other = await this.mustParticipant(otherParticipantId)
+    const deleted = await this.one<{ deleted_at: string | null }>(`select deleted_at from participants where id = $1`, [otherParticipantId])
     return {
-      participant: { id: other.id, name: other.display_name },
+      participant: { id: other.id, name: deleted?.deleted_at ? 'Deleted user' : other.display_name },
       lines,
       canSettleAll: nonzero.length > 0 && currencies.size === 1,
     }
@@ -2344,12 +2447,7 @@ export class Repo {
       `select * from settlements where group_id = $1`,
       [groupId],
     )
-    const names = await this.sql.query<{ id: string; display_name: string }>(
-      `select distinct p.id, p.display_name from participants p
-       join memberships m on m.participant_id = p.id where m.group_id = $1`,
-      [groupId],
-    )
-    const nameOf = new Map(names.map((row) => [row.id, row.display_name]))
+    const nameOf = await this.labeledNameOf(groupId)
     const group = await this.mustGroup(groupId)
     const raw: ExpenseRecord[] = expenses.map((row) => ({
       id: String(row.id),
@@ -2446,7 +2544,7 @@ export class Repo {
     const group = await this.mustGroup(groupId)
     const ledger = await this.loadLedger(groupId)
     const net = participantNets(ledger.expenses, ledger.settlements).get(participantId) ?? 0
-    const members = (await this.memberRows(groupId)).filter((member) => !member.removed_at).map((member) => member.display_name)
+    const members = this.labeledMembers(await this.memberRows(groupId)).filter((member) => !member.removed_at).map((member) => member.display_name)
     const latest = ledger.views
       .filter((expense) => !expense.deleted)
       .sort((a, b) => b.date.localeCompare(a.date))[0]
@@ -2472,7 +2570,7 @@ export class Repo {
       return { ...current, email }
     }
     const found = await this.one<{ id: string; email: string; display_name: string; home_currency: string; suspended_at: string | null }>(
-      `select id, email, display_name, home_currency, suspended_at from users where email = $1`,
+      `select id, email, display_name, home_currency, suspended_at from users where email = $1 and deleted_at is null`,
       [email],
     )
     if (found) return found
@@ -2526,8 +2624,8 @@ export class Repo {
   }
 
   private async mustUser(userId: string) {
-    const user = await this.one<{ id: string; email: string; display_name: string; home_currency: string; suspended_at: string | null }>(
-      `select id, email, display_name, home_currency, suspended_at from users where id = $1`,
+    const user = await this.one<{ id: string; email: string; display_name: string; home_currency: string; suspended_at: string | null; deleted_at: string | null }>(
+      `select id, email, display_name, home_currency, suspended_at, deleted_at from users where id = $1`,
       [userId],
     )
     if (!user) throw new LedgerError('NOT_FOUND', 'Account not found')
@@ -2556,12 +2654,25 @@ export class Repo {
 
   private async memberRows(groupId: string) {
     return this.sql.query<MemberRow>(
-      `select p.id, p.display_name, p.email, p.user_id, m.removed_at, m.default_weight, m.muted, u.venmo_handle, u.paypal_handle, u.cashapp_handle, u.zelle_handle
+      `select p.id, p.display_name, p.email, p.user_id, p.deleted_at, m.removed_at, m.default_weight, m.muted, u.venmo_handle, u.paypal_handle, u.cashapp_handle, u.zelle_handle
        from memberships m join participants p on p.id = m.participant_id
        left join users u on u.id = p.user_id
        where m.group_id = $1 order by p.display_name`,
       [groupId],
     )
+  }
+
+  private labeledMembers(members: MemberRow[]) {
+    const labels = deletedMemberLabels(members.map((member) => ({
+      id: member.id,
+      deletedAt: member.deleted_at ? String(member.deleted_at) : null,
+    })))
+    return members.map((member) => labels.has(member.id) ? { ...member, display_name: labels.get(member.id)! } : member)
+  }
+
+  private async labeledNameOf(groupId: string) {
+    const members = this.labeledMembers(await this.memberRows(groupId))
+    return new Map(members.map((member) => [member.id, member.display_name]))
   }
 
   private async mustExpense(groupId: string, expenseId: string) {
@@ -2829,7 +2940,7 @@ function publicGroup(group: GroupRow) {
 }
 
 type MemberRow = {
-  id: string; display_name: string; email: string | null; user_id: string | null; removed_at: string | null; default_weight: number | null; muted: boolean
+  id: string; display_name: string; email: string | null; user_id: string | null; deleted_at?: string | null; removed_at: string | null; default_weight: number | null; muted: boolean
   venmo_handle?: string | null; paypal_handle?: string | null; cashapp_handle?: string | null; zelle_handle?: string | null
 }
 
@@ -2856,13 +2967,15 @@ function parsePayPatch(input: unknown): Record<string, string | null> {
 }
 
 function publicMember(member: MemberRow) {
-  const pay = member.removed_at || !member.user_id ? {} : payHandlesFromRow(member)
+  const deleted = Boolean(member.deleted_at)
+  const pay = member.removed_at || !member.user_id || deleted ? {} : payHandlesFromRow(member)
   return {
     id: member.id,
     name: member.display_name,
-    email: member.email,
-    hasAccount: Boolean(member.user_id),
+    email: deleted ? null : member.email,
+    hasAccount: Boolean(member.user_id) && !deleted,
     removed: Boolean(member.removed_at),
+    deleted,
     defaultWeight: member.default_weight,
     muted: member.muted === true,
     // Only group members ever get a group's member list, so these are shared with the people you split with and no one else.

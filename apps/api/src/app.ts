@@ -7,7 +7,8 @@ import { createPhotoStore, defaultPhotoDir, PHOTO_MAX_BYTES, type PhotoStore } f
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { readFileSync } from 'node:fs'
 import type { Sql } from './db.ts'
-import { createVerifier, googleMayLink, hashNonce, parseClientIds, type IdTokenVerifier } from './oauth.ts'
+import { appleMayLink, createVerifier, googleMayLink, hashNonce, parseClientIds, type IdTokenVerifier } from './oauth.ts'
+import { appleRevokeConfigFromEnv, createAppleRevoker, type AppleRevoker } from './apple.ts'
 import { createFxService } from './fx.ts'
 import { cleanNextPath, CodeError, normalizeEmail, Repo } from './repo.ts'
 
@@ -74,14 +75,13 @@ export function privacyPage() {
 <h2>Storage and security</h2>
 <p>Your data is kept on our server and is always sent over HTTPS.</p>
 <h2>Deleting your data</h2>
-<p>To have your account and data deleted, email <a href="mailto:${PRIVACY_CONTACT}">${PRIVACY_CONTACT}</a>. See <a href="/delete-account">how to delete your Divvy account</a>.</p>
+<p>Delete your account in the app or on the web: Account → Delete account. You can also email <a href="mailto:${PRIVACY_CONTACT}">${PRIVACY_CONTACT}</a>. See <a href="/delete-account">how to delete your Divvy account</a>.</p>
 </div>
 </body></html>`
 }
 
 /** How to delete an account (Google Play "Delete account URL"). */
 export function deleteAccountPage() {
-  const subject = 'Delete my Divvy account'
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Delete your Divvy account</title>
@@ -90,12 +90,12 @@ export function deleteAccountPage() {
 <div class="brand">Divvy</div>
 <h1>Delete your Divvy account</h1>
 <div class="policy">
-<h2>How to ask</h2>
-<p>Email <a href="mailto:${PRIVACY_CONTACT}?subject=${encodeURIComponent(subject)}">${PRIVACY_CONTACT}</a> from the email address you signed in to Divvy with, using the subject <strong>“${subject}”</strong>.</p>
+<h2>How to delete</h2>
+<p>Open Divvy, go to <strong>Account → Delete account</strong> in the app or on the web, then confirm. Deletion takes effect immediately. There is no waiting period.</p>
 <h2>What we delete</h2>
-<p>Within 30 days we delete your account, your sign-in identities (Google or Apple) and your personal data, including your name and email address.</p>
-<h2>What may be kept</h2>
-<p>Expenses and settlements you shared with other people in a group may be kept so their balances stay correct, but they are anonymized and no longer linked to you.</p>
+<p>Right away we remove your sign-in (Google, Apple and any other linked identity), your payment links (Venmo, PayPal, Cash App, Zelle), and your profile, including your name, email address and photo. Invite links you created stop working. Groups where you are the only member are deleted too.</p>
+<h2>What stays in shared groups</h2>
+<p>Shared groups stay, even if you created them. Expenses and settle-ups stay so no one else’s balances change. In those groups you show as “Deleted user” (or “Deleted user 1”, “Deleted user 2”, and so on if more than one person has deleted). Friends can still record settle-ups with Deleted user.</p>
 <p>See also our <a href="/privacy">privacy policy</a>.</p>
 </div>
 </body></html>`
@@ -154,6 +154,13 @@ export function createApp(sql: Sql, options?: {
   appleClientIds?: string[] | string | null
   /** Test hook: replace JWKS-backed verification (e.g. a locally signed key). */
   verifiers?: { google?: IdTokenVerifier; apple?: IdTokenVerifier }
+  /** Test hook: replace Apple token exchange + revoke. */
+  appleRevoker?: AppleRevoker
+  appleTeamId?: string
+  appleKeyId?: string
+  applePrivateKey?: string
+  appleFetch?: typeof fetch
+  appleWebRedirectUri?: string
   /** Apple Service IDs (web flow aud). Defaults to APPLE_WEB_CLIENT_IDS. */
   appleWebClientIds?: string[] | string | null
   /** Per-provider nonce requirement. Defaults: apple true (APPLE_REQUIRE_NONCE), google false (GOOGLE_REQUIRE_NONCE). */
@@ -294,6 +301,8 @@ export function createApp(sql: Sql, options?: {
       const status = error.code === 'UNAUTHENTICATED' || error.code === 'BAD_TOKEN' ? 401
         : error.code === 'NOT_CONFIGURED' || error.code === 'RATE_UNAVAILABLE' ? 503
         : error.code === 'FORBIDDEN' || error.code === 'EMAIL_UNAVAILABLE' || error.code === 'EMAIL_UNVERIFIED' || error.code === 'SUSPENDED' || error.code === 'BLOCKED' ? 403
+        : error.code === 'APPLE_CONFIRMATION_REQUIRED' ? 400
+        : error.code === 'APPLE_REVOKE_FAILED' ? 502
         : error.code === 'NOT_FOUND' ? 404
         : error.code === 'STALE' || error.code === 'EMAIL_IN_USE' ? 409
         : error.code === 'RATE_LIMITED' ? 429
@@ -441,6 +450,16 @@ export function createApp(sql: Sql, options?: {
   const appleIds = clientIdsFor(options?.appleClientIds, process.env.APPLE_CLIENT_IDS)
   // Apple Service IDs (web/Android flow). When set, an Apple token's aud must match the caller's platform.
   const appleWebIds = clientIdsFor(options?.appleWebClientIds, process.env.APPLE_WEB_CLIENT_IDS)
+  const appleRevokeEnv = appleRevokeConfigFromEnv({
+    APPLE_TEAM_ID: options?.appleTeamId ?? process.env.APPLE_TEAM_ID,
+    APPLE_KEY_ID: options?.appleKeyId ?? process.env.APPLE_KEY_ID,
+    APPLE_PRIVATE_KEY: options?.applePrivateKey ?? process.env.APPLE_PRIVATE_KEY,
+    APPLE_CLIENT_IDS: appleIds.join(','),
+    APPLE_WEB_CLIENT_IDS: appleWebIds.join(','),
+    APPLE_WEB_REDIRECT_URI: options?.appleWebRedirectUri ?? process.env.APPLE_WEB_REDIRECT_URI,
+  })
+  const appleRevoker = options?.appleRevoker
+    ?? (appleRevokeEnv ? createAppleRevoker(appleRevokeEnv, options?.appleFetch ?? fetch, options?.now) : null)
   // Nonce is required for Apple (expo-apple-authentication takes one). The free google-signin SDK can't take a
   // nonce, so Google requires it only when GOOGLE_REQUIRE_NONCE=true; a nonce that is sent is always checked.
   const flag = (option: boolean | undefined, env: string | undefined, fallback: boolean) =>
@@ -500,8 +519,8 @@ export function createApp(sql: Sql, options?: {
         : ''
       identity.name = name.trim() || null
     }
-    // Apple never links to an existing account by email (an Apple ID can sit on any outside address).
-    const mayLink = provider === 'google' ? googleMayLink(identity) : false
+    // Google links only for Gmail/Workspace. Apple links when the ID token's email is verified and is not Hide My Email.
+    const mayLink = provider === 'google' ? googleMayLink(identity) : appleMayLink(identity)
     // One use per token: remember it (jti, else the token's hash) until it expires.
     try {
       await repo.consumeIdToken(provider, identity.jti ? `jti:${identity.jti}` : `tok:${hashNonce(token)}`, identity.exp ?? null)
@@ -528,6 +547,23 @@ export function createApp(sql: Sql, options?: {
   app.get('/api/me', async (c) => {
     const found = await repo.actorFromToken(tokenOf(c))
     return c.json(found)
+  })
+  app.get('/api/me/deletion-preview', async (c) => c.json(await repo.deletionPreview(await actor(c))))
+  app.post('/api/me/delete', async (c) => {
+    const current = await actor(c)
+    const preview = await repo.deletionPreview(current)
+    const body = await readBody(c) ?? {}
+    if (preview.appleLinked) {
+      const code = typeof body.appleAuthorizationCode === 'string' ? body.appleAuthorizationCode.trim() : ''
+      if (!code) throw new LedgerError('APPLE_CONFIRMATION_REQUIRED', 'To finish, confirm with Apple one more time.')
+      const platform = body.platform === 'web' || body.platform === 'ios' || body.platform === 'android' ? body.platform : 'ios'
+      const revoke = options?.appleRevoker ?? appleRevoker
+      if (!revoke) throw new LedgerError('NOT_CONFIGURED', 'Apple account deletion isn’t set up on this server')
+      await revoke({ code, platform })
+    }
+    await repo.deleteAccount(current)
+    deleteCookie(c, COOKIE, { path: '/' })
+    return c.json({ ok: true })
   })
   app.patch('/api/me', async (c) => {
     const current = await actor(c)

@@ -50,11 +50,12 @@ if (web && doc && !doc.getElementById('divvy-focus-ring')) {
 }
 const noOutline = (web ? { outlineStyle: 'none' } : {}) as object
 
-export function Avatar({ name, index = 0, size = 34 }: { name: string; index?: number; size?: number }) {
-  const [bg, fg] = AVATARS[index % AVATARS.length]!
+export function Avatar({ name, index = 0, size = 34, deleted = false }: { name: string; index?: number; size?: number; deleted?: boolean }) {
+  const grey = deleted || name.startsWith('Deleted user')
+  const [bg, fg] = grey ? ['#d5d8d6', '#6b7280'] as const : AVATARS[index % AVATARS.length]!
   return (
     <View accessible={false} importantForAccessibility="no-hide-descendants" style={{ width: size, height: size, borderRadius: size * 0.34, backgroundColor: bg, alignItems: 'center', justifyContent: 'center' }}>
-      <Text style={{ color: fg, fontWeight: '900', fontSize: size * 0.4 }}>{(name.trim().charAt(0) || '?').toUpperCase()}</Text>
+      <Text style={{ color: fg, fontWeight: '900', fontSize: size * 0.4 }}>{grey ? '' : (name.trim().charAt(0) || '?').toUpperCase()}</Text>
     </View>
   )
 }
@@ -559,7 +560,7 @@ export function DeletedExpense({ entry, youId, timeText, busy, onBack, onRestore
   )
 }
 
-export function AccountScreen({ name, email, pay, onEditName, onPayNames, onSignOut }: { name: string; email?: string | null; pay?: PayHandles; onEditName: () => void; onPayNames?: () => void; onSignOut: () => void }) {
+export function AccountScreen({ name, email, pay, onEditName, onPayNames, onSignOut, onDeleteAccount }: { name: string; email?: string | null; pay?: PayHandles; onEditName: () => void; onPayNames?: () => void; onSignOut: () => void; onDeleteAccount?: () => void }) {
   return (
     <>
       <View style={k.top}><Text style={k.h1} accessibilityRole="header">Account</Text></View>
@@ -577,6 +578,41 @@ export function AccountScreen({ name, email, pay, onEditName, onPayNames, onSign
         )}
       </View>
       <Pressable style={[k.btn, k.ghost, { marginTop: 16 }]} onPress={onSignOut} accessibilityRole="button" testID="sign-out"><Text style={[k.btnText, { color: T.red }]}>Sign out</Text></Pressable>
+      {onDeleteAccount && (
+        <Pressable style={[k.card, { marginTop: 28 }]} onPress={onDeleteAccount} accessibilityRole="button" accessibilityLabel="Delete account" testID="delete-account-row">
+          <Text style={[k.t, { color: T.red }]}>Delete account</Text>
+        </Pressable>
+      )}
+    </>
+  )
+}
+
+export function DeleteAccountScreen({ preview, warning, soloNotice, applePrompt, error, busy, onDelete, onCancel }: {
+  preview: { appleLinked: boolean } | null
+  warning: string | null
+  soloNotice: string | null
+  applePrompt: boolean
+  error: string | null
+  busy: boolean
+  onDelete: () => void
+  onCancel: () => void
+}) {
+  return (
+    <>
+      <View style={k.top}><Text style={k.h1} accessibilityRole="header">Delete your Divvy account?</Text></View>
+      <View style={k.card}>
+        <Text style={k.m}>Your sign-in, payment links and profile will be removed right away. In shared groups you'll show as 'Deleted user', and your expenses and settle-ups stay so no one else's balances change. This can't be undone.</Text>
+        {warning && <Text style={[k.m, { marginTop: 12 }]} testID="delete-balance-warning">{warning}</Text>}
+        {soloNotice && <Text style={[k.m, { marginTop: 12 }]} testID="delete-solo-notice">{soloNotice}</Text>}
+        {(applePrompt || preview?.appleLinked) && <Text style={[k.m, { marginTop: 12 }]} testID="delete-apple-prompt">To finish, confirm with Apple one more time.</Text>}
+        {error && <Text style={[k.m, { color: T.red, marginTop: 12 }]} testID="delete-account-error">{error}</Text>}
+      </View>
+      <Pressable style={[k.btn, { marginTop: 16, backgroundColor: T.red }, busy && { opacity: 0.6 }]} disabled={busy} onPress={onDelete} accessibilityRole="button" testID="confirm-delete-account">
+        <Text style={k.btnText}>{busy ? 'Deleting…' : 'Delete account'}</Text>
+      </Pressable>
+      <Pressable style={[k.btn, k.ghost, { marginTop: 10 }]} disabled={busy} onPress={onCancel} accessibilityRole="button" testID="cancel-delete-account">
+        <Text style={[k.btnText, { color: T.ink }]}>Cancel</Text>
+      </Pressable>
     </>
   )
 }
