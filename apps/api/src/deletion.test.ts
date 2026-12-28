@@ -233,6 +233,128 @@ describe('account deletion', () => {
     expect(stored.some((summary) => /Maya/.test(summary))).toBe(false)
   })
 
+  it('scrubs every earlier name after a renamed member deletes', async () => {
+    const sql = await createMemorySql()
+    const { app } = createApp(sql, { now: () => NOW, dev: true, rateFor: async () => '1' })
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const samTok = await sessionFor(app, 'sam@example.com')
+    const joTok = await sessionFor(app, 'jo@example.com')
+    const sam = as(samTok)
+    const jo = as(joTok)
+    const created = (await sam('POST', '/api/groups', { name: 'Flat', currency: 'USD', timezone: 'UTC' })).json
+    const groupId = created.group.id as string
+    const link = (await sam('POST', `/api/groups/${groupId}/invite-link`)).json.token as string
+    expect((await jo('POST', `/api/invites/${link}/accept`)).status).toBe(200)
+    const detail = (await sam('GET', `/api/groups/${groupId}`)).json
+    const samId = detail.members.find((m: { name: string }) => m.name === 'Sam').id as string
+    const joId = detail.members.find((m: { name: string }) => m.name === 'Jo').id as string
+    expect((await sam('POST', `/api/groups/${groupId}/expenses`, {
+      description: 'Groceries', date: '2026-10-27', originalMinor: 600, originalCurrency: 'USD',
+      payers: [{ participantId: samId, minor: 600 }], split: { type: 'equal', participantIds: [samId, joId] },
+    })).status).toBe(200)
+    expect((await sam('PATCH', '/api/me', { displayName: 'Samuel' })).status).toBe(200)
+    expect((await sam('POST', `/api/groups/${groupId}/expenses`, {
+      description: 'Coffee', date: '2026-10-27', originalMinor: 400, originalCurrency: 'USD',
+      payers: [{ participantId: samId, minor: 400 }], split: { type: 'equal', participantIds: [samId, joId] },
+    })).status).toBe(200)
+    expect((await sam('POST', `/api/groups/${groupId}/settlements`, { fromId: samId, toId: joId, minor: 300 })).status).toBe(200)
+    expect((await sam('POST', '/api/me/delete', {})).status).toBe(200)
+    const activity = (await jo('GET', `/api/groups/${groupId}/activity`)).json as { summary: string }[]
+    const notes = (await jo('GET', '/api/notifications')).json as { title: string; body: string }[]
+    const storedActivity = await sql.query<{ summary: string }>(`select summary from activity where group_id = $1`, [groupId])
+    const storedNotes = await sql.query<{ title: string; body: string }>(`select title, body from notifications where group_id = $1`, [groupId])
+    const blob = [...activity.map((row) => row.summary), ...storedActivity.map((row) => row.summary), ...notes.flatMap((row) => [row.title, row.body]), ...storedNotes.flatMap((row) => [row.title, row.body])].join('\n')
+    expect(blob).not.toMatch(/\bSam\b/)
+    expect(blob).not.toMatch(/\bSamuel\b/)
+    expect(activity.some((row) => row.summary === 'Deleted user added Groceries')).toBe(true)
+    expect(activity.some((row) => row.summary === 'Deleted user added Coffee')).toBe(true)
+  })
+
+  it('leaves expense titles and other members alone when Al deletes', async () => {
+    const sql = await createMemorySql()
+    const { app } = createApp(sql, { now: () => NOW, dev: true, rateFor: async () => '1' })
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const al = as(await sessionFor(app, 'al@example.com'))
+    const alex = as(await sessionFor(app, 'alex@example.com'))
+    const jo = as(await sessionFor(app, 'jo@example.com'))
+    expect((await al('PATCH', '/api/me', { displayName: 'Al' })).status).toBe(200)
+    const created = (await alex('POST', '/api/groups', { name: 'Kitchen', currency: 'USD', timezone: 'UTC' })).json
+    const groupId = created.group.id as string
+    const invite = async () => (await alex('POST', `/api/groups/${groupId}/invite-link`)).json.token as string
+    expect((await al('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    expect((await jo('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    const detail = (await alex('GET', `/api/groups/${groupId}`)).json
+    const alexId = detail.members.find((m: { name: string }) => m.name === 'Alex').id as string
+    const alId = detail.members.find((m: { name: string }) => m.name === 'Al').id as string
+    const joId = detail.members.find((m: { name: string }) => m.name === 'Jo').id as string
+    for (const description of ['Dinner with Al', 'Almond milk']) {
+      expect((await alex('POST', `/api/groups/${groupId}/expenses`, {
+        description, date: '2026-10-27', originalMinor: 1000, originalCurrency: 'USD',
+        payers: [{ participantId: alexId, minor: 1000 }], split: { type: 'equal', participantIds: [alexId, alId, joId] },
+      })).status).toBe(200)
+    }
+    expect((await al('POST', '/api/me/delete', {})).status).toBe(200)
+    const activity = (await alex('GET', `/api/groups/${groupId}/activity`)).json as { summary: string }[]
+    const notes = (await jo('GET', '/api/notifications')).json as { title: string; body: string }[]
+    expect(activity.some((row) => row.summary === 'Alex added Dinner with Al')).toBe(true)
+    expect(activity.some((row) => row.summary === 'Alex added Almond milk')).toBe(true)
+    expect(notes.some((row) => row.title === 'Dinner with Al')).toBe(true)
+    expect(notes.some((row) => row.title === 'Almond milk')).toBe(true)
+    const stored = await sql.query<{ summary: string }>(`select summary from activity where group_id = $1`, [groupId])
+    expect(stored.some((row) => row.summary === 'Alex added Dinner with Al')).toBe(true)
+    const storedNotes = await sql.query<{ title: string }>(`select title from notifications where group_id = $1`, [groupId])
+    expect(storedNotes.some((row) => row.title === 'Dinner with Al')).toBe(true)
+  })
+
+  it('never changes an expense title across two deletions', async () => {
+    const sql = await createMemorySql()
+    let now = new Date('2026-10-27T15:00:00Z')
+    const { app } = createApp(sql, { now: () => now, dev: true, rateFor: async () => '1' })
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const alex = as(await sessionFor(app, 'alex@example.com'))
+    const maya = as(await sessionFor(app, 'maya@example.com'))
+    const sam = as(await sessionFor(app, 'sam@example.com'))
+    const created = (await alex('POST', '/api/groups', { name: 'House', currency: 'USD', timezone: 'UTC' })).json
+    const groupId = created.group.id as string
+    const invite = async () => (await alex('POST', `/api/groups/${groupId}/invite-link`)).json.token as string
+    expect((await maya('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    expect((await sam('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    const detail = (await alex('GET', `/api/groups/${groupId}`)).json
+    const ids = detail.members.map((m: { id: string }) => m.id)
+    expect((await alex('POST', `/api/groups/${groupId}/expenses`, {
+      description: 'Dinner with Al', date: '2026-10-27', originalMinor: 900, originalCurrency: 'USD',
+      payers: [{ participantId: ids[0], minor: 900 }], split: { type: 'equal', participantIds: ids },
+    })).status).toBe(200)
+    expect((await maya('POST', '/api/me/delete', {})).status).toBe(200)
+    now = new Date('2026-10-28T15:00:00Z')
+    expect((await sam('POST', '/api/me/delete', {})).status).toBe(200)
+    const activity = (await alex('GET', `/api/groups/${groupId}/activity`)).json as { summary: string }[]
+    expect(activity.some((row) => row.summary === 'Alex added Dinner with Al')).toBe(true)
+    const stored = await sql.query<{ summary: string }>(`select summary from activity where group_id = $1`, [groupId])
+    expect(stored.some((row) => row.summary === 'Alex added Dinner with Al')).toBe(true)
+  })
+
   it('uses the same numbered deleted-user label on comments, history, feed, and people', async () => {
     const sql = await createMemorySql()
     let now = new Date('2026-10-27T15:00:00Z')
