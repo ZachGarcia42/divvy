@@ -194,6 +194,45 @@ describe('account deletion', () => {
     expect(stored.some((row) => /Maya/.test(row.summary))).toBe(false)
   })
 
+  it('keeps a renamed member’s historical activity text after someone else deletes', async () => {
+    const sql = await createMemorySql()
+    const { app } = createApp(sql, { now: () => NOW, dev: true, rateFor: async () => '1' })
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const alex = as(await sessionFor(app, 'alex@example.com'))
+    const maya = as(await sessionFor(app, 'maya@example.com'))
+    const created = (await alex('POST', '/api/groups', { name: 'Cabin', currency: 'USD', timezone: 'UTC' })).json
+    const groupId = created.group.id as string
+    const link = (await alex('POST', `/api/groups/${groupId}/invite-link`)).json.token as string
+    expect((await maya('POST', `/api/invites/${link}/accept`)).status).toBe(200)
+    const detail = (await alex('GET', `/api/groups/${groupId}`)).json
+    const alexId = detail.members.find((m: { name: string }) => m.name === 'Alex').id as string
+    const mayaId = detail.members.find((m: { name: string }) => m.name === 'Maya').id as string
+    expect((await alex('POST', `/api/groups/${groupId}/expenses`, {
+      description: "Anna's Chilis", date: '2026-10-27',
+      originalMinor: 2000, originalCurrency: 'USD',
+      payers: [{ participantId: alexId, minor: 2000 }],
+      split: { type: 'equal', participantIds: [alexId, mayaId] },
+    })).status).toBe(200)
+    expect((await alex('PATCH', '/api/me', { displayName: 'Renamed Person' })).status).toBe(200)
+    const before = (await sql.query<{ summary: string }>(`select summary from activity where group_id = $1`, [groupId])).map((row) => row.summary)
+    expect(before.some((summary) => summary === "Alex added Anna's Chilis")).toBe(true)
+    expect((await maya('POST', '/api/me/delete', {})).status).toBe(200)
+    const activity = (await alex('GET', `/api/groups/${groupId}/activity`)).json as { summary: string }[]
+    expect(activity.some((row) => row.summary === "Alex added Anna's Chilis")).toBe(true)
+    expect(activity.some((row) => /Renamed Person/.test(row.summary))).toBe(false)
+    const stored = (await sql.query<{ summary: string }>(`select summary from activity where group_id = $1`, [groupId])).map((row) => row.summary)
+    expect(stored.some((summary) => summary === "Alex added Anna's Chilis")).toBe(true)
+    expect(stored.some((summary) => /Renamed Person/.test(summary))).toBe(false)
+    expect(stored.some((summary) => /Maya/.test(summary))).toBe(false)
+  })
+
   it('uses the same numbered deleted-user label on comments, history, feed, and people', async () => {
     const sql = await createMemorySql()
     let now = new Date('2026-10-27T15:00:00Z')
