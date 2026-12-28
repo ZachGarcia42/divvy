@@ -78,4 +78,4 @@ export {
   type RawActivity,
 } from './feed.ts'
 export { FX_CURRENCIES, currencyName, searchCurrencies } from './currencies.ts'
-export { deletionBalanceWarning, deletionSoloNotice, deletedMemberLabels, type DeletionBalance } from './deletion.ts'
+export { deletionBalanceWarning, deletionSoloNotice, deletedMemberLabels, deletionTimestampMs, type DeletionBalance } from './deletion.ts'

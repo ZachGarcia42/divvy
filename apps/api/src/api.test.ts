@@ -1227,6 +1227,7 @@ describe('ledger API', () => {
     const html = await res.text()
     for (const text of ['Delete your Divvy account', 'Account → Delete account', 'immediately', 'Deleted user', 'payment links', '#0f766e']) expect(html).toContain(text)
     expect(html).not.toContain('Within 30 days')
+    expect(html).not.toMatch(/photo/i)
     expect(await (await app.request('/privacy')).text()).toContain('href="/delete-account"')
   })
 })
