@@ -234,6 +234,58 @@ describe('account deletion', () => {
     expect(stored.some((summary) => /Maya/.test(summary))).toBe(false)
   })
 
+  it('scrubs a legacy settle-up whose payload only has a settlement id', async () => {
+    const sql = await createMemorySql()
+    const { app } = createApp(sql, { now: () => NOW, dev: true, rateFor: async () => '1' })
+    const as = (token: string) => async (method: string, path: string, body?: unknown) => {
+      const res = await app.request(path, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-divvy-platform': 'ios' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json().catch(() => null) as any }
+    }
+    const tester = as(await sessionFor(app, 'tester@example.com'))
+    const octo = as(await sessionFor(app, 'octo@example.com'))
+    const sneha = as(await sessionFor(app, 'sneha@example.com'))
+    expect((await tester('PATCH', '/api/me', { displayName: 'Tester' })).status).toBe(200)
+    expect((await octo('PATCH', '/api/me', { displayName: 'Octo' })).status).toBe(200)
+    const created = (await tester('POST', '/api/groups', { name: 'Live copy', currency: 'USD', timezone: 'UTC' })).json
+    const groupId = created.group.id as string
+    const invite = async () => (await tester('POST', `/api/groups/${groupId}/invite-link`)).json.token as string
+    expect((await octo('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    expect((await sneha('POST', `/api/invites/${await invite()}/accept`)).status).toBe(200)
+    const detail = (await tester('GET', `/api/groups/${groupId}`)).json
+    const testerId = detail.members.find((m: { name: string }) => m.name === 'Tester').id as string
+    const octoId = detail.members.find((m: { name: string }) => m.name === 'Octo').id as string
+    expect((await tester('POST', `/api/groups/${groupId}/settlements`, { fromId: testerId, toId: octoId, minor: 1300 })).status).toBe(200)
+    const activity = await sql.query<{ id: string; payload: string }>(
+      `select id, payload from activity where group_id = $1 and kind = 'settlement.created'`,
+      [groupId],
+    )
+    const settlementId = JSON.parse(activity[0]!.payload).settlementId as string
+    await sql.query(`update activity set payload = $1 where id = $2`, [JSON.stringify({ settlementId }), activity[0]!.id])
+    await sql.query(`update notifications set actor_participant_id = null, payload = null where group_id = $1 and title = 'Settlement'`, [groupId])
+    const filled = await migrateNotificationActors(sql)
+    expect(filled.filled).toBeGreaterThan(0)
+    const linked = await sql.query<{ actor_participant_id: string | null; payload: string | null }>(
+      `select actor_participant_id, payload from notifications where group_id = $1 and title = 'Settlement'`,
+      [groupId],
+    )
+    expect(linked[0]?.actor_participant_id).toBe(testerId)
+    expect(JSON.parse(linked[0]!.payload ?? '{}')).toMatchObject({ settlementId, fromId: testerId, toId: octoId, minor: 1300 })
+    expect((await octo('POST', '/api/me/delete', {})).status).toBe(200)
+    const read = (await tester('GET', `/api/groups/${groupId}/activity`)).json as { summary: string }[]
+    const notes = (await sneha('GET', '/api/notifications')).json as { title: string; body: string }[]
+    const storedActivity = await sql.query<{ summary: string }>(`select summary from activity where group_id = $1 and kind = 'settlement.created'`, [groupId])
+    const storedNotes = await sql.query<{ body: string }>(`select body from notifications where group_id = $1 and title = 'Settlement'`, [groupId])
+    expect(read.some((row) => row.summary === 'Tester paid Deleted user $13.00')).toBe(true)
+    expect(storedActivity[0]?.summary).toBe('Tester paid Deleted user $13.00')
+    expect(notes.some((row) => row.body === 'Tester paid Deleted user $13.00')).toBe(true)
+    expect(storedNotes[0]?.body).toBe('Tester paid Deleted user $13.00')
+    expect([...read.map((row) => row.summary), ...notes.map((row) => row.body), storedActivity[0]!.summary, storedNotes[0]!.body].join('\n')).not.toMatch(/Octo/)
+  })
+
   it('backfills a legacy notification, then scrubs the name when its author deletes', async () => {
     const sql = await createMemorySql()
     const { app } = createApp(sql, { now: () => NOW, dev: true, rateFor: async () => '1' })

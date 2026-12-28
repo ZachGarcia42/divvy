@@ -206,4 +206,36 @@ describe('migration to split storage (design v2)', () => {
     })
     await db.close()
   })
+
+  it('links an expense notification when every nearby activity row has the same actor, and leaves disagreeing actors null', async () => {
+    const db = new PGlite()
+    await db.exec(v2Schema)
+    const sql = wrap(db)
+    await sql.query(`insert into users (id, email, display_name) values ('u1','alex@example.com','Alex'), ('u2','maya@example.com','Maya'), ('u3','sam@example.com','Sam')`)
+    await sql.query(`insert into participants (id, display_name, user_id) values ('p1','Alex','u1'), ('p2','Maya','u2'), ('p3','Sam','u3')`)
+    await sql.query(`insert into groups (id, name, settlement_currency, timezone) values ('g1','Trip','USD','UTC'), ('g2','Other','USD','UTC')`)
+    const at = '2026-10-27T15:00:00Z'
+    await sql.query(
+      `insert into activity (id, group_id, actor_participant_id, kind, summary, payload, created_at) values
+       ('a1','g1','p1','expense.created','Alex added Lunch','{"expenseId":"e1","description":"Lunch"}',$1),
+       ('a2','g1','p1','expense.created','Alex added Dinner','{"expenseId":"e2","description":"Dinner"}',$1),
+       ('a3','g2','p2','expense.created','Maya added Taxi','{"expenseId":"e3","description":"Taxi"}',$1),
+       ('a4','g2','p3','expense.created','Sam added Taxi','{"expenseId":"e4","description":"Taxi"}',$1)`,
+      [at],
+    )
+    await sql.query(
+      `insert into notifications (id, user_id, kind, title, body, group_id, created_at) values
+       ('same','u2','group','Snacks','Alex added an expense for $4.00','g1',$1),
+       ('diff','u1','group','Ride','Maya added an expense for $9.00','g2',$1)`,
+      [at],
+    )
+    await migrateNotificationActors(sql)
+    const rows = Object.fromEntries((await sql.query<{ id: string; actor_participant_id: string | null; payload: string | null; title: string; body: string }>(
+      `select id, actor_participant_id, payload, title, body from notifications`,
+    )).map((row) => [row.id, row]))
+    expect(rows.same).toMatchObject({ actor_participant_id: 'p1', title: 'Snacks', body: 'Alex added an expense for $4.00' })
+    expect(JSON.parse(rows.same!.payload ?? '{}').expenseId).toBeUndefined()
+    expect(rows.diff).toMatchObject({ actor_participant_id: null, title: 'Ride', body: 'Maya added an expense for $9.00' })
+    await db.close()
+  })
 })

@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FIXED_CATEGORIES } from '@divvy/domain'
-import { migrateCurrencies, migrateNotificationActors, migrateSplitStorage } from './migrate.ts'
+import { migrateCurrencies, migrateNotificationActors, migrateSettlementActivityIds, migrateSplitStorage } from './migrate.ts'
 
 const schema = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')
 
@@ -30,6 +30,7 @@ export async function createMemorySql(): Promise<Sql> {
   await seedCategories(sql)
   await migrateSplitStorage(sql)
   await migrateCurrencies(sql)
+  await migrateSettlementActivityIds(sql)
   await migrateNotificationActors(sql)
   return sql
 }
@@ -43,7 +44,8 @@ export async function createSql(): Promise<Sql> {
     await seedCategories(sql)
     await migrateSplitStorage(sql)
     await migrateCurrencies(sql)
-    await migrateNotificationActors(sql)
+    await migrateSettlementActivityIds(sql)
+  await migrateNotificationActors(sql)
     return sql
   }
   const { PGlite } = await import('@electric-sql/pglite')
@@ -55,6 +57,7 @@ export async function createSql(): Promise<Sql> {
   await seedCategories(sql)
   await migrateSplitStorage(sql)
   await migrateCurrencies(sql)
+  await migrateSettlementActivityIds(sql)
   await migrateNotificationActors(sql)
   return sql
 }

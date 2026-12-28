@@ -1386,10 +1386,11 @@ export class Repo {
     const deletedIds = new Set(members.filter((member) => member.deleted_at).map((member) => member.id))
     const labels = new Map(this.labeledMembers(members).map((member) => [member.id, member.display_name]))
     const currency = (await this.mustGroup(groupId)).settlement_currency
+    const settlements = deletedIds.size ? await this.settlementParties(groupId) : new Map()
     return rows.map((row) => ({
       id: String(row.id),
       kind: String(row.kind),
-      summary: deletedIds.size ? rewriteActivitySlots(row, labels, deletedIds, currency) : String(row.summary),
+      summary: deletedIds.size ? rewriteActivitySlots({ ...row, payload: withSettlementIds(row.payload, settlements) }, labels, deletedIds, currency) : String(row.summary),
       payload: JSON.parse(String(row.payload)),
       createdAt: String(row.created_at),
     }))
@@ -1535,7 +1536,7 @@ export class Repo {
         ? (names.get(row.actor_participant_id) ?? row.actor_name)
         : row.actor_name
       const entry = buildFeedEntry(
-        { id: row.id, kind: row.kind, summary: deletedIds.size ? rewriteActivitySlots(row, names, deletedIds, group.currency) : String(row.summary), payload, at: `${row.at.slice(0, 23)}Z`, actor: { id: row.actor_participant_id, name: actorName } },
+        { id: row.id, kind: row.kind, summary: deletedIds.size ? rewriteActivitySlots({ ...row, payload: withSettlementIds(payload, settlement ? new Map([[settlement.id, { fromId: settlement.from.id, toId: settlement.to.id, minor: settlement.minor }]]) : new Map()) }, names, deletedIds, group.currency) : String(row.summary), payload, at: `${row.at.slice(0, 23)}Z`, actor: { id: row.actor_participant_id, name: actorName } },
         {
           group,
           expense: expenseById.get(str(payload.expenseId) ?? '') ?? null,
@@ -1621,7 +1622,8 @@ export class Repo {
         if (deletedIds.size) {
           const labels = new Map(this.labeledMembers(members).map((member) => [member.id, member.display_name]))
           const currency = (await this.mustGroup(String(row.group_id))).settlement_currency
-          const next = rewriteNotificationSlots(row, labels, deletedIds, currency)
+          const settlements = await this.settlementParties(String(row.group_id))
+          const next = rewriteNotificationSlots({ ...row, payload: withSettlementIds(row.payload, settlements) }, labels, deletedIds, currency)
           title = next.title
           body = next.body
         }
@@ -2733,12 +2735,13 @@ export class Repo {
     const labels = new Map(this.labeledMembers(members).map((member) => [member.id, member.display_name]))
     const deletedIds = new Set(members.filter((member) => member.deleted_at).map((member) => member.id))
     if (deletedIds.size === 0) return
+    const settlements = await this.settlementParties(groupId, sql)
     const rows = await sql.query<{ id: string; kind: string; summary: string; payload: string; actor_participant_id: string | null }>(
       `select id, kind, summary, payload, actor_participant_id from activity where group_id = $1`,
       [groupId],
     )
     for (const row of rows) {
-      const next = rewriteActivitySlots(row, labels, deletedIds, currency)
+      const next = rewriteActivitySlots({ ...row, payload: withSettlementIds(row.payload, settlements) }, labels, deletedIds, currency)
       if (next !== row.summary) await sql.query(`update activity set summary = $1 where id = $2`, [next, row.id])
     }
     const notes = await sql.query<{ id: string; kind: string; title: string; body: string; actor_participant_id: string | null; payload: string | null }>(
@@ -2746,11 +2749,19 @@ export class Repo {
       [groupId],
     )
     for (const note of notes) {
-      const next = rewriteNotificationSlots(note, labels, deletedIds, currency)
+      const next = rewriteNotificationSlots({ ...note, payload: withSettlementIds(note.payload, settlements) }, labels, deletedIds, currency)
       if (next.title !== note.title || next.body !== note.body) {
         await sql.query(`update notifications set title = $1, body = $2 where id = $3`, [next.title, next.body, note.id])
       }
     }
+  }
+
+  private async settlementParties(groupId: string, sql: Sql = this.sql) {
+    const rows = await sql.query<{ id: string; from_participant_id: string; to_participant_id: string; minor: number }>(
+      `select id, from_participant_id, to_participant_id, minor from settlements where group_id = $1`,
+      [groupId],
+    )
+    return new Map(rows.map((row) => [row.id, { fromId: row.from_participant_id, toId: row.to_participant_id, minor: Number(row.minor) }]))
   }
 
   private labeledMembers(members: MemberRow[]) {
@@ -3150,6 +3161,20 @@ function payloadOf(value: unknown): Record<string, unknown> {
   return obj(value)
 }
 
+/** Legacy settlement payloads may only name the settlement. Fill payer, payee, and amount from that row. */
+function withSettlementIds(payload: unknown, settlements: Map<string, { fromId: string; toId: string; minor: number }>) {
+  const current = payloadOf(payload)
+  const settlementId = typeof current.settlementId === 'string' ? current.settlementId : null
+  const settlement = settlementId ? settlements.get(settlementId) : undefined
+  if (!settlement) return current
+  return {
+    ...current,
+    fromId: typeof current.fromId === 'string' ? current.fromId : settlement.fromId,
+    toId: typeof current.toId === 'string' ? current.toId : settlement.toId,
+    minor: typeof current.minor === 'number' ? current.minor : settlement.minor,
+  }
+}
+
 function labelOf(id: string | null | undefined, labels: Map<string, string>, deletedIds: Set<string>, fallback: string) {
   if (id && deletedIds.has(id)) return labels.get(id) ?? 'Deleted user'
   return fallback
@@ -3236,7 +3261,7 @@ function rewriteActivitySlots(
       const fromDeleted = !!fromId && deletedIds.has(fromId)
       const toDeleted = !!toId && deletedIds.has(toId)
       if (!fromDeleted && !toDeleted) return summary
-      const minor = typeof payload.minor === 'number' ? payload.minor : null
+      const minor = typeof payload.minor === 'number' ? payload.minor : typeof payload.minor === 'string' && payload.minor !== '' ? Number(payload.minor) : null
       const money = minor == null ? null : formatMoney(minor, currency)
       if (money && summary.endsWith(` ${money}`)) {
         const head = summary.slice(0, summary.length - money.length - 1)

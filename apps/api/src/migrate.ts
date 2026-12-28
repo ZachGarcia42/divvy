@@ -76,12 +76,16 @@ export async function migrateNotificationActors(sql: Sql): Promise<{ filled: num
       `select group_id, from_user_id, to_participant_id, nudge_date from nudges`,
     )
     const groups = await sql.query<{ id: string; timezone: string }>(`select id, timezone from groups`)
+    const settlements = await sql.query<{ id: string; from_participant_id: string; to_participant_id: string; minor: number }>(
+      `select id, from_participant_id, to_participant_id, minor from settlements`,
+    )
+    const settlementOf = new Map(settlements.map((row) => [row.id, row]))
     const emailOf = new Map(users.map((row) => [row.id, row.email]))
     const participantOfUser = new Map(participants.filter((row) => row.user_id).map((row) => [row.user_id!, row.id]))
     const zoneOf = new Map(groups.map((row) => [row.id, row.timezone]))
 
     for (const note of notes) {
-      const link = linkNotification(note, { activity, comments, invites, nudges, emailOf, participantOfUser, zoneOf })
+      const link = linkNotification(note, { activity, comments, invites, nudges, emailOf, participantOfUser, zoneOf, settlementOf })
       if (!link) continue
       await sql.query(
         `update notifications set actor_participant_id = $1, payload = $2 where id = $3 and actor_participant_id is null`,
@@ -106,6 +110,7 @@ function linkNotification(
     emailOf: Map<string, string>
     participantOfUser: Map<string, string>
     zoneOf: Map<string, string>
+    settlementOf: Map<string, { from_participant_id: string; to_participant_id: string; minor: number }>
   },
 ): { actorId: string; payload: Record<string, unknown> } | null {
   if (!note.group_id) return null
@@ -148,12 +153,22 @@ function linkNotification(
     const titled = matches.filter((row) => payloadRecord(row.payload).description === note.title)
     if (titled.length > 0) matches = titled
   }
+  if (activityKind.startsWith('expense.') && matches.length > 1) {
+    const actors = new Set(matches.map((row) => row.actor_participant_id).filter((id): id is string => !!id))
+    if (actors.size === 1) return { actorId: [...actors][0]!, payload: {} }
+    return null
+  }
   const event = only(matches)
   if (!event?.actor_participant_id) return null
   const payload = payloadRecord(event.payload)
   if (activityKind === 'settlement.created') {
-    if (typeof payload.fromId !== 'string' || typeof payload.toId !== 'string') return null
-    return { actorId: event.actor_participant_id, payload: { settlementId: payload.settlementId, fromId: payload.fromId, toId: payload.toId, minor: payload.minor } }
+    const settlementId = typeof payload.settlementId === 'string' ? payload.settlementId : null
+    const settlement = settlementId ? data.settlementOf.get(settlementId) : undefined
+    const fromId = typeof payload.fromId === 'string' ? payload.fromId : settlement?.from_participant_id
+    const toId = typeof payload.toId === 'string' ? payload.toId : settlement?.to_participant_id
+    const minor = typeof payload.minor === 'number' ? payload.minor : settlement ? Number(settlement.minor) : undefined
+    if (!fromId || !toId) return null
+    return { actorId: event.actor_participant_id, payload: { settlementId, fromId, toId, minor } }
   }
   if (typeof payload.expenseId !== 'string') return null
   return { actorId: event.actor_participant_id, payload: { expenseId: payload.expenseId, description: payload.description } }
@@ -163,6 +178,34 @@ function calendarDay(value: unknown, timeZone: string): string | null {
   const ms = timeMs(value)
   if (!Number.isFinite(ms)) return null
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms))
+}
+
+/** Add fromId, toId, and minor to legacy settlement.created payloads. Never changes summary text. */
+export async function migrateSettlementActivityIds(sql: Sql): Promise<number> {
+  const rows = await sql.query<{ id: string; payload: string }>(
+    `select id, payload from activity where kind = 'settlement.created'`,
+  )
+  let filled = 0
+  for (const row of rows) {
+    const payload = payloadRecord(row.payload)
+    if (typeof payload.settlementId !== 'string') continue
+    if (typeof payload.fromId === 'string' && typeof payload.toId === 'string' && typeof payload.minor === 'number') continue
+    const settlement = (await sql.query<{ from_participant_id: string; to_participant_id: string; minor: number }>(
+      `select from_participant_id, to_participant_id, minor from settlements where id = $1`,
+      [payload.settlementId],
+    ))[0]
+    if (!settlement) continue
+    const next = {
+      ...payload,
+      fromId: typeof payload.fromId === 'string' ? payload.fromId : settlement.from_participant_id,
+      toId: typeof payload.toId === 'string' ? payload.toId : settlement.to_participant_id,
+      minor: typeof payload.minor === 'number' ? payload.minor : Number(settlement.minor),
+    }
+    await sql.query(`update activity set payload = $1 where id = $2`, [JSON.stringify(next), row.id])
+    filled += 1
+  }
+  if (filled > 0) console.log(`Settlement activity backfill: filled ${filled} payloads`)
+  return filled
 }
 
 export async function migrateCurrencies(sql: Sql): Promise<{ currencies: number; rates: number }> {
