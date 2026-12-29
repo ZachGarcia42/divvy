@@ -875,7 +875,7 @@ export function AddSheet({ members, youId, currency, groupName, initial, fetchRa
               <Modal transparent animationType="fade" visible onRequestClose={() => setPickCurrency(false)} statusBarTranslucent>
                 <View style={k.cpScrim} testID="currency-sheet">
                   <EscapeLayer onEscape={() => setPickCurrency(false)} />
-                  <Pressable style={StyleSheet.absoluteFillObject} onPress={() => setPickCurrency(false)} accessibilityRole="button" accessibilityLabel="Close" />
+                  <Pressable style={StyleSheet.absoluteFill} onPress={() => setPickCurrency(false)} accessibilityRole="button" accessibilityLabel="Close" />
                   <View style={k.cpPanel}>
                     <View style={k.cpHeadRow}>
                       <Text style={k.cpHead} accessibilityRole="header">Currency</Text>
