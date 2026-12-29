@@ -51,6 +51,7 @@ import {
   PAY_PROVIDERS,
   assertHandle,
   deletedMemberLabels,
+  deletionTimestampMs,
   type PayHandles,
   type PayProvider,
 } from '@divvy/domain'
@@ -92,6 +93,13 @@ function assertSupportedCurrency(code: string) {
 }
 
 const newId = () => randomUUID()
+/** PGlite (and postgres) hand back timestamptz as Date; String(date) is weekday-first and must not be used for ordering. */
+const isoTimestamp = (value: unknown): string | null => {
+  if (value == null || value === '') return null
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
+  const parsed = new Date(String(value))
+  return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toISOString()
+}
 const newToken = () => randomBytes(32).toString('base64url')
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 // A code is hashed with its own login row's token hash, so the same 6 digits never hash alike twice.
@@ -384,6 +392,10 @@ export class Repo {
         `update participants set display_name = 'Deleted user', email = null, deleted_at = $1 where id = $2`,
         [now, actor.participantId],
       )
+      for (const membership of memberships) {
+        if (solo.includes(membership.group_id)) continue
+        await this.rewriteDeletedActivity(sql, membership.group_id)
+      }
       for (const groupId of solo) {
         const photos = await sql.query<{ id: string }>(
           `select ph.id from expense_photos ph join expenses e on e.id = ph.expense_id where e.group_id = $1`,
@@ -712,8 +724,8 @@ export class Repo {
         const token = await this.insertInvite(groupId, email, actor.userId)
         await this.sendEmail(email, `Join ${group.name} on Divvy`, `${actor.displayName} invited you to ${group.name}.\n${this.inviteUrl(token)}`)
         await this.sql.query(
-          `insert into notifications (id, user_id, kind, title, body, group_id) values ($1,$2,'invite',$3,$4,$5)`,
-          [newId(), existing.id, `Invite to ${group.name}`, `${actor.displayName} invited you`, groupId],
+          `insert into notifications (id, user_id, kind, title, body, group_id, actor_participant_id, payload) values ($1,$2,'invite',$3,$4,$5,$6,$7)`,
+          [newId(), existing.id, `Invite to ${group.name}`, `${actor.displayName} invited you`, groupId, actor.participantId, '{}'],
         )
         return { status: 'invited' as const }
       }
@@ -985,6 +997,7 @@ export class Repo {
        where h.expense_id = $1 order by h.created_at, h.seq`,
       [expenseId],
     )
+    const names = await this.labeledNameOf(groupId)
     return {
       expense,
       photo: await this.photoInfo(expenseId),
@@ -992,7 +1005,7 @@ export class Repo {
         id: row.id,
         kind: row.kind,
         actorId: row.actor_participant_id,
-        actorName: row.actor_name,
+        actorName: (row.actor_participant_id && names.get(row.actor_participant_id)) || row.actor_name,
         changes: parseJson(row.changes),
         at: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
       })),
@@ -1071,7 +1084,7 @@ export class Repo {
     const names = await this.labeledNameOf(groupId)
     const summary = `${names.get(input.fromId) ?? await this.participantName(input.fromId)} paid ${names.get(input.toId) ?? await this.participantName(input.toId)} ${formatMoney(input.minor, group.settlement_currency)}`
     await this.activity(this.sql, groupId, actor.participantId, 'settlement.created', summary, { settlementId: id, minor: input.minor, fromId: input.fromId, toId: input.toId })
-    await this.notifyGroup(groupId, actor.participantId, 'Settlement', summary)
+    await this.notifyGroup(groupId, actor.participantId, 'Settlement', summary, { fromId: input.fromId, toId: input.toId, minor: input.minor })
     return { id }
   }
 
@@ -1155,6 +1168,7 @@ export class Repo {
       [actor.participantId],
     )
     const lines = []
+    const labels = new Set<string>()
     for (const membership of mine) {
       const other = await this.membership(membership.group_id, otherParticipantId)
       if (!other || other.removed_at) continue
@@ -1165,6 +1179,9 @@ export class Repo {
         actor.participantId,
         otherParticipantId,
       )
+      const names = await this.labeledNameOf(group.id)
+      const label = names.get(otherParticipantId) ?? null
+      if (label) labels.add(label)
       lines.push({
         groupId: group.id,
         groupName: group.name,
@@ -1173,14 +1190,19 @@ export class Repo {
         fromId: edge?.fromId ?? null,
         toId: edge?.toId ?? null,
         minor: edge?.minor ?? 0,
+        name: label,
       })
     }
     const nonzero = lines.filter((line) => line.minor > 0)
     const currencies = new Set(nonzero.map((line) => line.currency))
     const other = await this.mustParticipant(otherParticipantId)
-    const deleted = await this.one<{ deleted_at: string | null }>(`select deleted_at from participants where id = $1`, [otherParticipantId])
+    const deleted = await this.one<{ deleted_at: string | Date | null }>(`select deleted_at from participants where id = $1`, [otherParticipantId])
+    // Numbering is per group, so the top-level name uses the shared label only when every overlapping group agrees.
+    const name = !deleted?.deleted_at ? other.display_name
+      : labels.size === 1 ? [...labels][0]!
+      : 'Deleted user'
     return {
-      participant: { id: other.id, name: deleted?.deleted_at ? 'Deleted user' : other.display_name },
+      participant: { id: other.id, name },
       lines,
       canSettleAll: nonzero.length > 0 && currencies.size === 1,
     }
@@ -1284,11 +1306,12 @@ export class Repo {
        order by c.created_at`,
       [groupId, targetId],
     )
+    const names = await this.labeledNameOf(groupId)
     return rows.map((row) => ({
       id: String(row.id),
       body: String(row.body),
       authorId: String(row.author_participant_id),
-      authorName: String(row.display_name),
+      authorName: names.get(String(row.author_participant_id)) ?? String(row.display_name),
       createdAt: String(row.created_at),
       mine: row.author_participant_id === actor.participantId,
     }))
@@ -1322,8 +1345,8 @@ export class Repo {
     for (const person of involved) {
       if (person.participant_id === actor.participantId || !person.user_id) continue
       await this.sql.query(
-        `insert into notifications (id, user_id, kind, title, body, group_id) values ($1,$2,'comment',$3,$4,$5)`,
-        [newId(), person.user_id, 'Comment', `${actor.displayName}: ${text.slice(0, 140)}`, groupId],
+        `insert into notifications (id, user_id, kind, title, body, group_id, actor_participant_id, payload) values ($1,$2,'comment',$3,$4,$5,$6,$7)`,
+        [newId(), person.user_id, 'Comment', `${actor.displayName}: ${text.slice(0, 140)}`, groupId, actor.participantId, '{}'],
       )
     }
     return { id }
@@ -1355,14 +1378,19 @@ export class Repo {
 
   async listActivity(actor: Actor, groupId: string) {
     await this.requireMember(actor, groupId)
-    const rows = await this.sql.query(
-      `select id, kind, summary, payload, created_at from activity where group_id = $1 order by created_at desc limit 100`,
+    const rows = await this.sql.query<{ id: string; kind: string; summary: string; payload: string; created_at: unknown; actor_participant_id: string | null }>(
+      `select id, kind, summary, payload, created_at, actor_participant_id from activity where group_id = $1 order by created_at desc limit 100`,
       [groupId],
     )
+    const members = await this.memberRows(groupId)
+    const deletedIds = new Set(members.filter((member) => member.deleted_at).map((member) => member.id))
+    const labels = new Map(this.labeledMembers(members).map((member) => [member.id, member.display_name]))
+    const currency = (await this.mustGroup(groupId)).settlement_currency
+    const settlements = deletedIds.size ? await this.settlementParties(groupId) : new Map()
     return rows.map((row) => ({
       id: String(row.id),
       kind: String(row.kind),
-      summary: String(row.summary),
+      summary: deletedIds.size ? rewriteActivitySlots({ ...row, payload: withSettlementIds(row.payload, settlements) }, labels, deletedIds, currency) : String(row.summary),
       payload: JSON.parse(String(row.payload)),
       createdAt: String(row.created_at),
     }))
@@ -1469,6 +1497,13 @@ export class Repo {
     )
 
     const groupById = new Map(groups.map((row) => [row.id, { id: row.id, name: row.name, emoji: row.emoji ?? null, currency: row.settlement_currency }]))
+    const namesByGroup = new Map<string, Map<string, string>>()
+    const deletedByGroup = new Map<string, Set<string>>()
+    for (const groupId of groupIds) {
+      const members = await this.memberRows(groupId)
+      deletedByGroup.set(groupId, new Set(members.filter((member) => member.deleted_at).map((member) => member.id)))
+      namesByGroup.set(groupId, new Map(this.labeledMembers(members).map((member) => [member.id, member.display_name])))
+    }
     const expenseById = new Map(expenses.map((row) => [row.id, { id: row.id, description: row.description, settlementMinor: Number(row.settlement_minor), deleted: row.deleted_at != null, date: row.expense_date ? String(row.expense_date) : null, originalMinor: row.original_minor == null ? null : Number(row.original_minor), originalCurrency: row.original_currency ?? null }]))
     const settlementById = new Map(settlements.map((row) => [row.id, {
       id: row.id,
@@ -1490,12 +1525,22 @@ export class Repo {
         const parsed = found ? parseJson(found.changes) : null
         changes = Array.isArray(parsed) ? (parsed as FeedChange[]) : null
       }
+      const names = namesByGroup.get(row.group_id) ?? new Map<string, string>()
+      const settlement = settlementById.get(str(payload.settlementId) ?? '') ?? null
+      const deletedIds = deletedByGroup.get(row.group_id) ?? new Set<string>()
+      if (settlement && deletedIds.size) {
+        settlement.from.name = names.get(settlement.from.id) ?? settlement.from.name
+        settlement.to.name = names.get(settlement.to.id) ?? settlement.to.name
+      }
+      const actorName = deletedIds.size && row.actor_participant_id
+        ? (names.get(row.actor_participant_id) ?? row.actor_name)
+        : row.actor_name
       const entry = buildFeedEntry(
-        { id: row.id, kind: row.kind, summary: String(row.summary), payload, at: `${row.at.slice(0, 23)}Z`, actor: { id: row.actor_participant_id, name: row.actor_name } },
+        { id: row.id, kind: row.kind, summary: deletedIds.size ? rewriteActivitySlots({ ...row, payload: withSettlementIds(payload, settlement ? new Map([[settlement.id, { fromId: settlement.from.id, toId: settlement.to.id, minor: settlement.minor }]]) : new Map()) }, names, deletedIds, group.currency) : String(row.summary), payload, at: `${row.at.slice(0, 23)}Z`, actor: { id: row.actor_participant_id, name: actorName } },
         {
           group,
           expense: expenseById.get(str(payload.expenseId) ?? '') ?? null,
-          settlement: settlementById.get(str(payload.settlementId) ?? '') ?? null,
+          settlement,
           changes,
         },
       )
@@ -1529,8 +1574,8 @@ export class Repo {
     const text = `${actor.displayName} nudged you about ${formatMoney(edge.minor, group.settlement_currency)} in ${group.name}`
     if (target.user_id) {
       await this.sql.query(
-        `insert into notifications (id, user_id, kind, title, body, group_id) values ($1,$2,'nudge',$3,$4,$5)`,
-        [newId(), target.user_id, 'Nudge', text, groupId],
+        `insert into notifications (id, user_id, kind, title, body, group_id, actor_participant_id, payload) values ($1,$2,'nudge',$3,$4,$5,$6,$7)`,
+        [newId(), target.user_id, 'Nudge', text, groupId, actor.participantId, JSON.stringify({ toId: toParticipantId })],
       )
       const user = await this.mustUser(target.user_id)
       await this.sendEmail(user.email, `Divvy nudge for ${group.name}`, text)
@@ -1562,20 +1607,38 @@ export class Repo {
   }
 
   async notifications(actor: Actor) {
-    const rows = await this.sql.query(
-      `select id, kind, title, body, group_id, read_at, created_at from notifications
+    const rows = await this.sql.query<{ id: string; kind: string; title: string; body: string; group_id: string | null; read_at: unknown; created_at: unknown; actor_participant_id: string | null; payload: string | null }>(
+      `select id, kind, title, body, group_id, read_at, created_at, actor_participant_id, payload from notifications
        where user_id = $1 order by created_at desc limit 50`,
       [actor.userId],
     )
-    return rows.map((row) => ({
-      id: String(row.id),
-      kind: String(row.kind),
-      title: String(row.title),
-      body: String(row.body),
-      groupId: row.group_id ? String(row.group_id) : null,
-      read: Boolean(row.read_at),
-      createdAt: String(row.created_at),
-    }))
+    const out = []
+    for (const row of rows) {
+      let title = String(row.title)
+      let body = String(row.body)
+      if (row.group_id) {
+        const members = await this.memberRows(String(row.group_id))
+        const deletedIds = new Set(members.filter((member) => member.deleted_at).map((member) => member.id))
+        if (deletedIds.size) {
+          const labels = new Map(this.labeledMembers(members).map((member) => [member.id, member.display_name]))
+          const currency = (await this.mustGroup(String(row.group_id))).settlement_currency
+          const settlements = await this.settlementParties(String(row.group_id))
+          const next = rewriteNotificationSlots({ ...row, payload: withSettlementIds(row.payload, settlements) }, labels, deletedIds, currency)
+          title = next.title
+          body = next.body
+        }
+      }
+      out.push({
+        id: String(row.id),
+        kind: String(row.kind),
+        title,
+        body,
+        groupId: row.group_id ? String(row.group_id) : null,
+        read: Boolean(row.read_at),
+        createdAt: String(row.created_at),
+      })
+    }
+    return out
   }
 
   async readNotifications(actor: Actor) {
@@ -1638,13 +1701,15 @@ export class Repo {
   async photoInfo(expenseId: string) {
     const row = await this.photoRow(expenseId)
     if (!row) return null
+    const expense = await this.one<{ group_id: string }>(`select group_id from expenses where id = $1`, [expenseId])
+    const names = expense ? await this.labeledNameOf(expense.group_id) : null
     return {
       id: row.id,
       contentType: row.content_type,
       bytes: Number(row.bytes),
       at: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
       byId: row.uploaded_by,
-      byName: row.uploader_name,
+      byName: (row.uploaded_by && names?.get(row.uploaded_by)) || row.uploader_name,
     }
   }
 
@@ -2652,8 +2717,8 @@ export class Repo {
     )
   }
 
-  private async memberRows(groupId: string) {
-    return this.sql.query<MemberRow>(
+  private async memberRows(groupId: string, sql: Sql = this.sql) {
+    return sql.query<MemberRow>(
       `select p.id, p.display_name, p.email, p.user_id, p.deleted_at, m.removed_at, m.default_weight, m.muted, u.venmo_handle, u.paypal_handle, u.cashapp_handle, u.zelle_handle
        from memberships m join participants p on p.id = m.participant_id
        left join users u on u.id = p.user_id
@@ -2662,16 +2727,53 @@ export class Repo {
     )
   }
 
+  private async rewriteDeletedActivity(sql: Sql, groupId: string) {
+    const group = await sql.query<{ settlement_currency: string }>(`select settlement_currency from groups where id = $1`, [groupId])
+    const currency = group[0]?.settlement_currency
+    if (!currency) return
+    const members = await this.memberRows(groupId, sql)
+    const labels = new Map(this.labeledMembers(members).map((member) => [member.id, member.display_name]))
+    const deletedIds = new Set(members.filter((member) => member.deleted_at).map((member) => member.id))
+    if (deletedIds.size === 0) return
+    const settlements = await this.settlementParties(groupId, sql)
+    const rows = await sql.query<{ id: string; kind: string; summary: string; payload: string; actor_participant_id: string | null }>(
+      `select id, kind, summary, payload, actor_participant_id from activity where group_id = $1`,
+      [groupId],
+    )
+    for (const row of rows) {
+      const next = rewriteActivitySlots({ ...row, payload: withSettlementIds(row.payload, settlements) }, labels, deletedIds, currency)
+      if (next !== row.summary) await sql.query(`update activity set summary = $1 where id = $2`, [next, row.id])
+    }
+    const notes = await sql.query<{ id: string; kind: string; title: string; body: string; actor_participant_id: string | null; payload: string | null }>(
+      `select id, kind, title, body, actor_participant_id, payload from notifications where group_id = $1`,
+      [groupId],
+    )
+    for (const note of notes) {
+      const next = rewriteNotificationSlots({ ...note, payload: withSettlementIds(note.payload, settlements) }, labels, deletedIds, currency)
+      if (next.title !== note.title || next.body !== note.body) {
+        await sql.query(`update notifications set title = $1, body = $2 where id = $3`, [next.title, next.body, note.id])
+      }
+    }
+  }
+
+  private async settlementParties(groupId: string, sql: Sql = this.sql) {
+    const rows = await sql.query<{ id: string; from_participant_id: string; to_participant_id: string; minor: number }>(
+      `select id, from_participant_id, to_participant_id, minor from settlements where group_id = $1`,
+      [groupId],
+    )
+    return new Map(rows.map((row) => [row.id, { fromId: row.from_participant_id, toId: row.to_participant_id, minor: Number(row.minor) }]))
+  }
+
   private labeledMembers(members: MemberRow[]) {
     const labels = deletedMemberLabels(members.map((member) => ({
       id: member.id,
-      deletedAt: member.deleted_at ? String(member.deleted_at) : null,
+      deletedAt: deletionTimestampMs(member.deleted_at instanceof Date ? member.deleted_at : isoTimestamp(member.deleted_at)),
     })))
     return members.map((member) => labels.has(member.id) ? { ...member, display_name: labels.get(member.id)! } : member)
   }
 
-  private async labeledNameOf(groupId: string) {
-    const members = this.labeledMembers(await this.memberRows(groupId))
+  private async labeledNameOf(groupId: string, sql: Sql = this.sql) {
+    const members = this.labeledMembers(await this.memberRows(groupId, sql))
     return new Map(members.map((member) => [member.id, member.display_name]))
   }
 
@@ -2739,7 +2841,7 @@ export class Repo {
     return Boolean(row)
   }
 
-  private async notifyGroup(groupId: string, actorParticipantId: string, title: string, body: string) {
+  private async notifyGroup(groupId: string, actorParticipantId: string, title: string, body: string, payload: unknown = {}) {
     const group = await this.mustGroup(groupId)
     if (group.archived_at) return
     const members = await this.sql.query<{ user_id: string; participant_id: string; muted: boolean }>(
@@ -2751,8 +2853,8 @@ export class Repo {
     for (const member of members) {
       if (member.participant_id === actorParticipantId || member.muted || !member.user_id) continue
       await this.sql.query(
-        `insert into notifications (id, user_id, kind, title, body, group_id) values ($1,$2,'group',$3,$4,$5)`,
-        [newId(), member.user_id, title, body, groupId],
+        `insert into notifications (id, user_id, kind, title, body, group_id, actor_participant_id, payload) values ($1,$2,'group',$3,$4,$5,$6,$7)`,
+        [newId(), member.user_id, title, body, groupId, actorParticipantId, JSON.stringify(payload)],
       )
     }
   }
@@ -2940,7 +3042,7 @@ function publicGroup(group: GroupRow) {
 }
 
 type MemberRow = {
-  id: string; display_name: string; email: string | null; user_id: string | null; deleted_at?: string | null; removed_at: string | null; default_weight: number | null; muted: boolean
+  id: string; display_name: string; email: string | null; user_id: string | null; deleted_at?: string | Date | null; removed_at: string | null; default_weight: number | null; muted: boolean
   venmo_handle?: string | null; paypal_handle?: string | null; cashapp_handle?: string | null; zelle_handle?: string | null
 }
 
@@ -3052,6 +3154,186 @@ function cleanExpenseDescription(value: unknown) {
 
 function expenseLabel(description: string) {
   return description.trim() || 'an expense'
+}
+
+function payloadOf(value: unknown): Record<string, unknown> {
+  if (typeof value === 'string') return (parseJson(value) as Record<string, unknown> | null) ?? {}
+  return obj(value)
+}
+
+/** Legacy settlement payloads may only name the settlement. Fill payer, payee, and amount from that row. */
+function withSettlementIds(payload: unknown, settlements: Map<string, { fromId: string; toId: string; minor: number }>) {
+  const current = payloadOf(payload)
+  const settlementId = typeof current.settlementId === 'string' ? current.settlementId : null
+  const settlement = settlementId ? settlements.get(settlementId) : undefined
+  if (!settlement) return current
+  return {
+    ...current,
+    fromId: typeof current.fromId === 'string' ? current.fromId : settlement.fromId,
+    toId: typeof current.toId === 'string' ? current.toId : settlement.toId,
+    minor: typeof current.minor === 'number' ? current.minor : settlement.minor,
+  }
+}
+
+function labelOf(id: string | null | undefined, labels: Map<string, string>, deletedIds: Set<string>, fallback: string) {
+  if (id && deletedIds.has(id)) return labels.get(id) ?? 'Deleted user'
+  return fallback
+}
+
+/** Replace a leading person slot when the row ends with a fixed template tail. */
+function replaceLeadingSlot(text: string, tail: string, label: string): string | null {
+  if (!text.endsWith(tail) || text.length <= tail.length) return null
+  return label + text.slice(text.length - tail.length)
+}
+
+function rewriteActivitySlots(
+  row: { kind: string; summary: string; payload: unknown; actor_participant_id: string | null },
+  labels: Map<string, string>,
+  deletedIds: Set<string>,
+  currency: string,
+): string {
+  const summary = String(row.summary)
+  const payload = payloadOf(row.payload)
+  const actorId = row.actor_participant_id
+  const actorDeleted = !!actorId && deletedIds.has(actorId)
+  const actorLabel = actorDeleted ? (labels.get(actorId!) ?? 'Deleted user') : null
+  const subjectId = typeof payload.participantId === 'string' ? payload.participantId : null
+  const fromId = typeof payload.fromId === 'string' ? payload.fromId : null
+  const toId = typeof payload.toId === 'string' ? payload.toId : null
+  const title = expenseLabel(typeof payload.description === 'string' ? payload.description : '')
+
+  const actorTail = (tail: string, generic: string) => {
+    if (!actorDeleted) return summary
+    return replaceLeadingSlot(summary, tail, actorLabel!) ?? generic
+  }
+
+  switch (row.kind) {
+    case 'group.created': return actorTail(' created the group', `${actorLabel} created the group`)
+    case 'group.timezone': return actorTail(' changed the timezone', `${actorLabel} changed the timezone`)
+    case 'group.simplify': {
+      if (!actorDeleted) return summary
+      if (summary.endsWith(' turned simplify on')) return `${actorLabel} turned simplify on`
+      if (summary.endsWith(' turned simplify off')) return `${actorLabel} turned simplify off`
+      return `${actorLabel} updated simplify`
+    }
+    case 'group.archived': return actorTail(' archived the group', `${actorLabel} archived the group`)
+    case 'group.unarchived': return actorTail(' unarchived the group', `${actorLabel} unarchived the group`)
+    case 'group.defaults': return actorTail(' updated the default split', `${actorLabel} updated the default split`)
+    case 'group.currency': {
+      if (!actorDeleted) return summary
+      const match = summary.match(/ changed the currency to ([A-Z]{3})$/)
+      return match ? `${actorLabel} changed the currency to ${match[1]}` : `${actorLabel} changed the currency`
+    }
+    case 'member.joined': return actorTail(' joined', `${actorLabel} joined`)
+    case 'member.removed': {
+      if (!subjectId || !deletedIds.has(subjectId)) return summary
+      return replaceLeadingSlot(summary, ' left the group', labels.get(subjectId) ?? 'Deleted user') ?? `${labels.get(subjectId) ?? 'Deleted user'} left the group`
+    }
+    case 'member.added': {
+      const memberDeleted = !!subjectId && deletedIds.has(subjectId)
+      if (!actorDeleted && !memberDeleted) return summary
+      const split = summary.indexOf(' added ')
+      if (split <= 0) return `${actorDeleted ? actorLabel : 'Someone'} added ${memberDeleted ? (labels.get(subjectId!) ?? 'Deleted user') : 'a member'}`
+      const actorSlot = actorDeleted ? actorLabel! : summary.slice(0, split)
+      const memberSlot = memberDeleted ? (labels.get(subjectId!) ?? 'Deleted user') : summary.slice(split + ' added '.length)
+      return `${actorSlot} added ${memberSlot}`
+    }
+    case 'expense.created':
+    case 'expense.updated':
+    case 'expense.deleted':
+    case 'expense.restored': {
+      const verb = row.kind === 'expense.created' ? 'added' : row.kind === 'expense.updated' ? 'edited' : row.kind === 'expense.deleted' ? 'deleted' : 'restored'
+      if (!actorDeleted) return summary
+      const exact = replaceLeadingSlot(summary, ` ${verb} ${title}`, actorLabel!)
+      if (exact) return exact
+      const at = summary.indexOf(` ${verb} `)
+      return at > 0 ? actorLabel + summary.slice(at) : `${actorLabel} ${verb} an expense`
+    }
+    case 'expense.moved': {
+      const direction = payload.direction === 'in' || summary.endsWith(' in') ? 'in' : 'out'
+      return actorTail(` moved ${title} ${direction}`, `${actorLabel} moved ${title} ${direction}`)
+    }
+    case 'expense.photo_added': return actorTail(` added a receipt to ${title}`, `${actorLabel} added a receipt to ${title}`)
+    case 'expense.photo_replaced': return actorTail(` replaced the receipt on ${title}`, `${actorLabel} replaced the receipt on ${title}`)
+    case 'expense.photo_removed': return actorTail(` removed the receipt from ${title}`, `${actorLabel} removed the receipt from ${title}`)
+    case 'settlement.created': {
+      if (summary.endsWith(' settled across groups')) return actorTail(' settled across groups', `${actorLabel} settled across groups`)
+      const fromDeleted = !!fromId && deletedIds.has(fromId)
+      const toDeleted = !!toId && deletedIds.has(toId)
+      if (!fromDeleted && !toDeleted) return summary
+      const minor = typeof payload.minor === 'number' ? payload.minor : typeof payload.minor === 'string' && payload.minor !== '' ? Number(payload.minor) : null
+      const money = minor == null ? null : formatMoney(minor, currency)
+      if (money && summary.endsWith(` ${money}`)) {
+        const head = summary.slice(0, summary.length - money.length - 1)
+        const at = head.indexOf(' paid ')
+        if (at > 0 && head.indexOf(' paid ', at + 1) === -1) {
+          const fromSlot = fromDeleted ? (labels.get(fromId!) ?? 'Deleted user') : head.slice(0, at)
+          const toSlot = toDeleted ? (labels.get(toId!) ?? 'Deleted user') : head.slice(at + ' paid '.length)
+          return `${fromSlot} paid ${toSlot} ${money}`
+        }
+      }
+      return 'A settlement was recorded'
+    }
+    case 'settlement.deleted': return actorTail(' deleted a settlement', `${actorLabel} deleted a settlement`)
+    case 'settlement.restored': return actorTail(' restored a settlement', `${actorLabel} restored a settlement`)
+    case 'settlement.moved': {
+      const direction = payload.direction === 'in' || summary.endsWith(' in') ? 'in' : 'out'
+      return actorTail(` moved a settlement ${direction}`, `${actorLabel} moved a settlement ${direction}`)
+    }
+    default: return summary
+  }
+}
+
+function rewriteNotificationSlots(
+  row: { kind: string; title: string; body: string; actor_participant_id?: string | null; payload?: unknown },
+  labels: Map<string, string>,
+  deletedIds: Set<string>,
+  currency: string,
+): { title: string; body: string } {
+  const title = String(row.title)
+  const body = String(row.body)
+  // Older notifications have no actor id. Rewriting those would require matching name text, so they stay as stored.
+  const actorId = row.actor_participant_id ?? null
+  if (!actorId) return { title, body }
+  const payload = payloadOf(row.payload)
+  const actorDeleted = deletedIds.has(actorId)
+  const actorLabel = labels.get(actorId) ?? 'Deleted user'
+  const kind = String(row.kind)
+
+  if (kind === 'invite' || kind === 'comment' || kind === 'nudge') {
+    if (!actorDeleted) return { title, body }
+    if (kind === 'invite') return { title, body: replaceLeadingSlot(body, ' invited you', actorLabel) ?? `${actorLabel} invited you` }
+    if (kind === 'nudge') {
+      const at = body.indexOf(' nudged you about ')
+      return { title, body: at > 0 ? actorLabel + body.slice(at) : `${actorLabel} sent a nudge` }
+    }
+    const at = body.indexOf(': ')
+    return { title, body: at > 0 ? `${actorLabel}${body.slice(at)}` : `${actorLabel} commented` }
+  }
+
+  // Group notifications: title is an expense title unless the expense had no description, in which case the title is a person slot.
+  let nextTitle = title
+  let nextBody = body
+  if (actorDeleted && / (added|edited|deleted) an expense$/.test(title)) {
+    const verb = title.endsWith(' added an expense') ? 'added' : title.endsWith(' edited an expense') ? 'edited' : 'deleted'
+    nextTitle = replaceLeadingSlot(title, ` ${verb} an expense`, actorLabel) ?? `${actorLabel} ${verb} an expense`
+  }
+  if (title === 'Settlement') {
+    nextBody = rewriteActivitySlots({ kind: 'settlement.created', summary: body, payload, actor_participant_id: actorId }, labels, deletedIds, currency)
+  } else if (actorDeleted) {
+    if (body.includes(' added an expense for ')) {
+      const at = body.indexOf(' added an expense for ')
+      nextBody = at > 0 ? actorLabel + body.slice(at) : `${actorLabel} added an expense`
+    } else if (body.endsWith(' edited an expense')) nextBody = replaceLeadingSlot(body, ' edited an expense', actorLabel) ?? `${actorLabel} edited an expense`
+    else if (body.endsWith(' deleted an expense')) nextBody = replaceLeadingSlot(body, ' deleted an expense', actorLabel) ?? `${actorLabel} deleted an expense`
+    else if (body.endsWith(' turned simplify on') || body.endsWith(' turned simplify off')) {
+      nextBody = replaceLeadingSlot(body, body.endsWith(' on') ? ' turned simplify on' : ' turned simplify off', actorLabel) ?? body
+    } else if (body.includes(' changed the group currency to ')) {
+      const at = body.indexOf(' changed the group currency to ')
+      nextBody = at > 0 ? actorLabel + body.slice(at) : body
+    }
+  }
+  return { title: nextTitle, body: nextBody }
 }
 
 function isGroupInvite(invite: { kind: string | null }) {

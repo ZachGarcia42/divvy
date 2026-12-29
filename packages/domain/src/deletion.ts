@@ -26,16 +26,27 @@ export function deletionSoloNotice(count: number): string | null {
   return `Your ${count} groups with no other members will be deleted too.`
 }
 
+/** Milliseconds for a deletion timestamp. Date, epoch ms, ISO, and Date#toString() all work. */
+export function deletionTimestampMs(value: string | number | Date | null | undefined): number | null {
+  if (value == null || value === '') return null
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.getTime()
+  const parsed = Date.parse(value)
+  if (!Number.isNaN(parsed)) return parsed
+  const fallback = new Date(value).getTime()
+  return Number.isNaN(fallback) ? null : fallback
+}
+
 /**
  * Labels for deleted members in one group. One deleted member is "Deleted user";
  * two or more are numbered by deletion order (deleted_at ascending, then id).
  */
 export function deletedMemberLabels(
-  members: { id: string; deletedAt: string | null }[],
+  members: { id: string; deletedAt: string | number | Date | null }[],
 ): Map<string, string> {
   const deleted = members
-    .filter((member) => member.deletedAt)
-    .sort((a, b) => a.deletedAt!.localeCompare(b.deletedAt!) || a.id.localeCompare(b.id))
+    .filter((member) => deletionTimestampMs(member.deletedAt) != null)
+    .sort((a, b) => (deletionTimestampMs(a.deletedAt)! - deletionTimestampMs(b.deletedAt)!) || a.id.localeCompare(b.id))
   const labels = new Map<string, string>()
   if (deleted.length === 1) {
     labels.set(deleted[0]!.id, 'Deleted user')

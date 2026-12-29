@@ -31,4 +31,23 @@ describe('account deletion copy', () => {
     expect(labels.get('tie-a')).toBe('Deleted user 3')
     expect(labels.get('tie-b')).toBe('Deleted user 4')
   })
+
+  it('orders by numeric deletion time across weekdays, months, and years', () => {
+    const pairs: [string, string, string, string][] = [
+      ['wed', '2026-10-28T15:00:00Z', 'thu', '2026-10-29T15:00:00Z'],
+      ['nov', '2026-11-25T15:00:00Z', 'dec', '2026-12-01T15:00:00Z'],
+      ['y2026', '2026-12-31T15:00:00Z', 'y2027', '2027-01-01T15:00:00Z'],
+    ]
+    for (const [earlyId, earlyIso, lateId, lateIso] of pairs) {
+      const early = String(new Date(earlyIso))
+      const late = String(new Date(lateIso))
+      expect(early.localeCompare(late), `${early} vs ${late}`).toBeGreaterThan(0)
+      const labels = deletedMemberLabels([
+        { id: lateId, deletedAt: late },
+        { id: earlyId, deletedAt: new Date(earlyIso) },
+      ])
+      expect(labels.get(earlyId)).toBe('Deleted user 1')
+      expect(labels.get(lateId)).toBe('Deleted user 2')
+    }
+  })
 })

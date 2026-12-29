@@ -93,7 +93,7 @@ export function deleteAccountPage() {
 <h2>How to delete</h2>
 <p>Open Divvy, go to <strong>Account → Delete account</strong> in the app or on the web, then confirm. Deletion takes effect immediately. There is no waiting period.</p>
 <h2>What we delete</h2>
-<p>Right away we remove your sign-in (Google, Apple and any other linked identity), your payment links (Venmo, PayPal, Cash App, Zelle), and your profile, including your name, email address and photo. Invite links you created stop working. Groups where you are the only member are deleted too.</p>
+<p>Right away we remove your sign-in (Google, Apple and any other linked identity), your payment links (Venmo, PayPal, Cash App, Zelle), and your profile, including your name and email address. Invite links you created stop working. Groups where you are the only member are deleted too.</p>
 <h2>What stays in shared groups</h2>
 <p>Shared groups stay, even if you created them. Expenses and settle-ups stay so no one else’s balances change. In those groups you show as “Deleted user” (or “Deleted user 1”, “Deleted user 2”, and so on if more than one person has deleted). Friends can still record settle-ups with Deleted user.</p>
 <p>See also our <a href="/privacy">privacy policy</a>.</p>

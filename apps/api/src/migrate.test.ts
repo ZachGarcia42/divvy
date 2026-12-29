@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PGlite } from '@electric-sql/pglite'
 import { FIXED_CATEGORIES } from '@divvy/domain'
-import { inferSplit, migrateCurrencies, migrateSplitStorage } from './migrate.ts'
+import { inferSplit, migrateCurrencies, migrateNotificationActors, migrateSplitStorage } from './migrate.ts'
 import type { Sql } from './db.ts'
 import { createApp } from './app.ts'
 
@@ -178,4 +178,64 @@ describe('migration to split storage (design v2)', () => {
       rmSync(root, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it('adds nullable notification actor columns and leaves an unlinked legacy row null', async () => {
+    const db = new PGlite()
+    const marker = v2Schema.indexOf('-- Account deletion:')
+    expect(marker).toBeGreaterThan(0)
+    const deletionSql = v2Schema.slice(marker, v2Schema.indexOf('-- Payment links:'))
+    expect(deletionSql).toMatch(/alter table notifications add column if not exists actor_participant_id text;/)
+    expect(deletionSql).toMatch(/alter table notifications add column if not exists payload text;/)
+    expect(deletionSql).not.toMatch(/drop |delete |update |not null/i)
+    await db.exec(v2Schema.slice(0, marker))
+    await db.query(`insert into users (id, email, display_name) values ('u1','alex@example.com','Alex')`)
+    await db.query(`insert into notifications (id, user_id, kind, title, body) values ('n1','u1','group','Simplify debts','Alex turned simplify on')`)
+    await db.exec(v2Schema)
+    await db.exec(v2Schema)
+    const sql = wrap(db)
+    const row = (await sql.query<{ actor_participant_id: string | null; payload: string | null; title: string; body: string }>(
+      `select actor_participant_id, payload, title, body from notifications where id = 'n1'`,
+    ))[0]
+    expect(row).toMatchObject({ actor_participant_id: null, payload: null, title: 'Simplify debts', body: 'Alex turned simplify on' })
+    const first = await migrateNotificationActors(sql)
+    const second = await migrateNotificationActors(sql)
+    expect(first.leftNull).toBe(1)
+    expect(second.filled).toBe(0)
+    expect((await sql.query(`select title, body, actor_participant_id from notifications where id = 'n1'`))[0]).toMatchObject({
+      title: 'Simplify debts', body: 'Alex turned simplify on', actor_participant_id: null,
+    })
+    await db.close()
+  })
+
+  it('links an expense notification when every nearby activity row has the same actor, and leaves disagreeing actors null', async () => {
+    const db = new PGlite()
+    await db.exec(v2Schema)
+    const sql = wrap(db)
+    await sql.query(`insert into users (id, email, display_name) values ('u1','alex@example.com','Alex'), ('u2','maya@example.com','Maya'), ('u3','sam@example.com','Sam')`)
+    await sql.query(`insert into participants (id, display_name, user_id) values ('p1','Alex','u1'), ('p2','Maya','u2'), ('p3','Sam','u3')`)
+    await sql.query(`insert into groups (id, name, settlement_currency, timezone) values ('g1','Trip','USD','UTC'), ('g2','Other','USD','UTC')`)
+    const at = '2026-10-27T15:00:00Z'
+    await sql.query(
+      `insert into activity (id, group_id, actor_participant_id, kind, summary, payload, created_at) values
+       ('a1','g1','p1','expense.created','Alex added Lunch','{"expenseId":"e1","description":"Lunch"}',$1),
+       ('a2','g1','p1','expense.created','Alex added Dinner','{"expenseId":"e2","description":"Dinner"}',$1),
+       ('a3','g2','p2','expense.created','Maya added Taxi','{"expenseId":"e3","description":"Taxi"}',$1),
+       ('a4','g2','p3','expense.created','Sam added Taxi','{"expenseId":"e4","description":"Taxi"}',$1)`,
+      [at],
+    )
+    await sql.query(
+      `insert into notifications (id, user_id, kind, title, body, group_id, created_at) values
+       ('same','u2','group','Snacks','Alex added an expense for $4.00','g1',$1),
+       ('diff','u1','group','Ride','Maya added an expense for $9.00','g2',$1)`,
+      [at],
+    )
+    await migrateNotificationActors(sql)
+    const rows = Object.fromEntries((await sql.query<{ id: string; actor_participant_id: string | null; payload: string | null; title: string; body: string }>(
+      `select id, actor_participant_id, payload, title, body from notifications`,
+    )).map((row) => [row.id, row]))
+    expect(rows.same).toMatchObject({ actor_participant_id: 'p1', title: 'Snacks', body: 'Alex added an expense for $4.00' })
+    expect(JSON.parse(rows.same!.payload ?? '{}').expenseId).toBeUndefined()
+    expect(rows.diff).toMatchObject({ actor_participant_id: null, title: 'Ride', body: 'Maya added an expense for $9.00' })
+    await db.close()
+  })
 })
