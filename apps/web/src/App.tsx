@@ -881,7 +881,7 @@ function DeleteAccountSection() {
       {open && (
         <div className="panel stack" role="dialog" aria-labelledby="delete-account-title">
           <h2 id="delete-account-title">Delete your Divvy account?</h2>
-          <p>Your sign-in, payment links and profile will be removed right away. In shared groups you'll show as 'Deleted user', and your expenses and settle-ups stay so no one else's balances change. This can't be undone.</p>
+          <p>Your sign-in, payment links and profile will be removed right away. In shared groups you'll show as ‘Deleted user’, and your expenses and settle-ups stay so no one else's balances change. This can't be undone.</p>
           {preview && deletionBalanceWarning(preview.balances) && <p>{deletionBalanceWarning(preview.balances)}</p>}
           {preview && deletionSoloNotice(preview.soloGroupCount) && <p>{deletionSoloNotice(preview.soloGroupCount)}</p>}
           {(applePrompt || preview?.appleLinked) && <p>To finish, confirm with Apple one more time.</p>}

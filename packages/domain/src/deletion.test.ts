@@ -8,7 +8,10 @@ describe('account deletion copy', () => {
     expect(deletionBalanceWarning([
       { groupName: 'Ski trip', currency: 'USD', netMinor: -2450 },
       { groupName: 'Rent', currency: 'USD', netMinor: 1200 },
-    ])).toBe("You owe $24.50 in Ski trip. You're owed $12.00 in Rent. You can still delete. Your friends can record settle-ups with 'Deleted user' later.")
+    ])).toBe("You owe $24.50 in Ski trip. You're owed $12.00 in Rent. Once you delete, you won't be able to collect this in Divvy. You can still delete. Your friends can record settle-ups with ‘Deleted user’ later.")
+    expect(deletionBalanceWarning([
+      { groupName: 'Ski trip', currency: 'USD', netMinor: -2450 },
+    ])).toBe("You owe $24.50 in Ski trip. You can still delete. Your friends can record settle-ups with ‘Deleted user’ later.")
   })
 
   it('uses singular and plural for solo groups', () => {

@@ -17,7 +17,8 @@ export function deletionBalanceWarning(balances: DeletionBalance[]): string | nu
       ? `You owe ${amount} in ${row.groupName}.`
       : `You're owed ${amount} in ${row.groupName}.`
   })
-  return `${sentences.join(' ')} You can still delete. Your friends can record settle-ups with 'Deleted user' later.`
+  const collect = open.some((row) => row.netMinor > 0) ? " Once you delete, you won't be able to collect this in Divvy." : ''
+  return `${sentences.join(' ')}${collect} You can still delete. Your friends can record settle-ups with ‘Deleted user’ later.`
 }
 
 export function deletionSoloNotice(count: number): string | null {
