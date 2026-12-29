@@ -601,7 +601,7 @@ export function DeleteAccountScreen({ preview, warning, soloNotice, applePrompt,
     <>
       <View style={k.top}><Text style={k.h1} accessibilityRole="header">Delete your Divvy account?</Text></View>
       <View style={k.card}>
-        <Text style={k.m}>Your sign-in, payment links and profile will be removed right away. In shared groups you'll show as 'Deleted user', and your expenses and settle-ups stay so no one else's balances change. This can't be undone.</Text>
+        <Text style={k.m}>Your sign-in, payment links and profile will be removed right away. In shared groups you'll show as ‘Deleted user’, and your expenses and settle-ups stay so no one else's balances change. This can't be undone.</Text>
         {warning && <Text style={[k.m, { marginTop: 12 }]} testID="delete-balance-warning">{warning}</Text>}
         {soloNotice && <Text style={[k.m, { marginTop: 12 }]} testID="delete-solo-notice">{soloNotice}</Text>}
         {(applePrompt || preview?.appleLinked) && <Text style={[k.m, { marginTop: 12 }]} testID="delete-apple-prompt">To finish, confirm with Apple one more time.</Text>}

@@ -54,7 +54,7 @@ export function PayNudge({ onAdd }: { onAdd: () => void }) {
   return (
     <View style={s.nudge} testID="pay-nudge">
       <Text style={s.nudgeTitle}>Get paid in one tap</Text>
-      <Text style={s.nudgeBody}>Add your Venmo, PayPal, Cash App or Zelle and friends get a pay button with the amount filled in.</Text>
+      <Text style={s.nudgeBody}>Add your Venmo, PayPal or Cash App and friends get a pay button with the amount filled in. Add Zelle and we show your Zelle handle so they can send the payment in their bank’s app.</Text>
       <Pressable style={s.btn} onPress={onAdd} accessibilityRole="button" testID="pay-nudge-add"><Text style={s.btnText}>Add payment names</Text></Pressable>
     </View>
   )

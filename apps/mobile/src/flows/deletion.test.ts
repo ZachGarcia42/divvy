@@ -18,6 +18,10 @@ describe('account deletion copy', () => {
   it('builds the balance warning and solo-group notice from the preview', () => {
     expect(deletionBalanceWarning([{ groupName: 'Ski trip', currency: 'USD', netMinor: -2450 }]))
       .toContain('You owe $24.50 in Ski trip.')
+    expect(deletionBalanceWarning([{ groupName: 'Rent', currency: 'USD', netMinor: 1200 }]))
+      .toContain("Once you delete, you won't be able to collect this in Divvy.")
+    expect(deletionBalanceWarning([{ groupName: 'Rent', currency: 'USD', netMinor: 1200 }]))
+      .toContain('‘Deleted user’')
     expect(deletionSoloNotice(1)).toBe('Your 1 group with no other members will be deleted too.')
   })
 })
