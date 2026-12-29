@@ -133,7 +133,7 @@ function Calendar({ value, today, onPick, onClose }: { value: string; today: str
   return (
     <Modal transparent animationType="fade" visible onRequestClose={onClose} statusBarTranslucent>
       <View style={s.scrim} testID="date-picker">
-        <Pressable style={StyleSheet.absoluteFillObject} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close the calendar" focusable={false} {...({ tabIndex: -1 } as object)} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel="Close the calendar" focusable={false} {...({ tabIndex: -1 } as object)} />
         <View style={s.panel} accessibilityViewIsModal accessibilityLabel="Choose the expense date" ref={(el) => { panel.current = el as unknown as El | null }} {...({ role: 'dialog', 'aria-modal': true, 'aria-label': 'Choose the expense date' } as object)}>
           <View style={s.head}>
             <Text style={s.title} accessibilityRole="header" testID="date-month">{monthTitle(view.year, view.month)}</Text>

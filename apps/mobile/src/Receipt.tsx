@@ -273,7 +273,7 @@ function ReceiptError({ error, tone }: { error: PhotoUiError | string | null; to
 
 const s = StyleSheet.create({
   scrim: { flex: 1, backgroundColor: '#00000066', justifyContent: 'flex-end' },
-  scrimFill: { ...StyleSheet.absoluteFillObject },
+  scrimFill: StyleSheet.absoluteFill,
   sheet: { padding: 12, paddingBottom: 24, width: '100%', maxWidth: 480, alignSelf: 'center' },
   group: { backgroundColor: C.card, borderRadius: 18, overflow: 'hidden' },
   option: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, minHeight: 56 },
