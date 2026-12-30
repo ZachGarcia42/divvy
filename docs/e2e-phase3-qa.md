@@ -43,6 +43,10 @@ Repeat the join and unlock path on iOS, Android and web.
 
 Invite mail, preview JSON, activity and notifications must not contain the encrypted group name.
 
+## Performance targets
+
+p95 over 5 runs on scratch: rotation for 50 members 5 s.
+
 ## Rollback
 
 Turn the flag off. Plaintext membership stays unchanged. Do not delete envelopes or old epochs.
