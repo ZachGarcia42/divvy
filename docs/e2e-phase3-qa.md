@@ -32,7 +32,8 @@ Remove a named person from a plaintext group. No rotation body is required. Invi
 2. Confirm the invite email and public preview say `a Divvy group`, not the real name.
 3. After they join, they see no envelope until a member posts `/api/groups/:id/e2e/envelopes` for the current epoch.
 4. Remove them without a rotation payload: 409 `ROTATION_REQUIRED`.
-5. Remove them with epoch = current + 1 and envelopes only for remaining members.
+5. Remove them with epoch = current + 1 and envelopes only for remaining members. If the payload seals the new key to the removed member, the server returns 400 `BAD_WRAP`, the membership stays active, and the epoch stays at 1.
+5b. After an encrypted settlement, removal with a valid rotation succeeds. The server does not recompute balances from placeholder settlement amounts.
 6. A write with the old epoch returns 409 `STALE_EPOCH`.
 7. Re-add them and seal every epoch to them, including epoch 1 and the epoch created while they were out. Their envelope list must include each epoch.
 8. Delete a member's account. The group becomes `rotation_pending`. A write returns 409 `ROTATION_REQUIRED`. The remaining member opens the group and posts `/api/groups/:id/e2e/rotate` for the next epoch. The flag clears.

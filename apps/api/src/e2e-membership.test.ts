@@ -165,6 +165,49 @@ describe('encrypted membership', () => {
     expect(cleared[0]).toMatchObject({ rotation_pending: false, encryption_epoch: 2 })
   })
 
+  it('leaves the member and epoch unchanged when rotation includes the removed member', async () => {
+    const { sql, app } = await setup()
+    const alex = await user(app, 'alex@example.com')
+    const sam = await user(app, 'sam@example.com')
+    const alexKeys = await setupKeys(alex.call)
+    const samKeys = await setupKeys(sam.call)
+    const groupKey = generateGroupKey()
+    const created = await alex.call('POST', '/api/groups', {
+      currency: 'USD',
+      timezone: 'UTC',
+      encrypted: {
+        nameCiphertext: bytesToBase64(encryptRecord(groupKey, 'group', { name: 'Cabin' }, recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch: 1, version: 1 }))),
+        envelope: bytesToBase64(sealTo(alexKeys.boxPublic, groupKey)),
+        epoch: 1,
+      },
+    })
+    const groupId = created.json.group.id as string
+    const link = await alex.call('POST', `/api/groups/${groupId}/invite-link`)
+    await sam.call('POST', `/api/invites/${link.json.token}/accept`)
+    await alex.call('POST', `/api/groups/${groupId}/e2e/envelopes`, {
+      epoch: 1,
+      envelopes: [{ userId: sam.userId, sealedKey: bytesToBase64(sealTo(samKeys.boxPublic, groupKey)) }],
+    })
+    const nextKey = generateGroupKey()
+    const refused = await alex.call('POST', `/api/groups/${groupId}/members/${sam.participantId}/remove`, {
+      epoch: 2,
+      envelopes: [
+        { userId: alex.userId, sealedKey: bytesToBase64(sealTo(alexKeys.boxPublic, nextKey)) },
+        { userId: sam.userId, sealedKey: bytesToBase64(sealTo(samKeys.boxPublic, nextKey)) },
+      ],
+    })
+    expect(refused.status).toBe(400)
+    expect(refused.json.error.code).toBe('BAD_WRAP')
+    const membership = await sql.query<{ removed_at: string | null }>(
+      `select removed_at from memberships where group_id = $1 and participant_id = $2`,
+      [groupId, sam.participantId],
+    )
+    expect(membership[0]?.removed_at ?? null).toBeNull()
+    const epoch = await sql.query<{ encryption_epoch: number }>(`select encryption_epoch from groups where id = $1`, [groupId])
+    expect(Number(epoch[0]?.encryption_epoch)).toBe(1)
+    expect((await sam.call('GET', `/api/groups/${groupId}`)).status).toBe(200)
+  })
+
   it('still removes a member from a plaintext group without a rotation payload', async () => {
     const sql = await createMemorySql()
     const { app } = createApp(sql, { dev: true, rateFor: async () => '1', devSigninEmails: null, rateLimit: false, e2e: false })

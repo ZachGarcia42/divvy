@@ -1083,27 +1083,29 @@ export class Repo {
     if (target.user_id && accounts.length === 1 && accounts[0]?.participant_id === participantId && Number(history?.count ?? 0) > 0) {
       throw new LedgerError('LAST_MEMBER', 'The last person with an account cannot leave a group that has history. Archive it instead.')
     }
-    await this.sql.query(`update memberships set removed_at = now() where group_id = $1 and participant_id = $2`, [groupId, participantId])
-    await this.pauseRecurrencesFor(groupId, participantId)
-    if (encrypted && rotation) {
-      const removedUser = target.user_id
-      if (removedUser && rotation.envelopes.some((row) => row.userId === removedUser)) {
-        throw new LedgerError('BAD_WRAP', 'The removed member must not receive the new group key')
-      }
-      await this.sql.query(`update groups set encryption_epoch = $1 where id = $2`, [rotation.epoch, groupId])
-      for (const envelope of rotation.envelopes) {
-        await this.sql.query(
-          `insert into e2e_group_envelopes (group_id, epoch, user_id, sealed_key) values ($1,$2,$3,$4)
-           on conflict (group_id, epoch, user_id) do update set sealed_key = excluded.sealed_key`,
-          [groupId, rotation.epoch, envelope.userId, envelope.sealedKey],
-        )
-      }
-      if (removedUser) {
-        await this.sql.query(`delete from e2e_pending_wraps where group_id = $1 and user_id = $2`, [groupId, removedUser])
-        await this.sql.query(`delete from e2e_group_envelopes where group_id = $1 and user_id = $2`, [groupId, removedUser])
-      }
+    const removedUser = target.user_id
+    if (encrypted && rotation && removedUser && rotation.envelopes.some((row) => row.userId === removedUser)) {
+      throw new LedgerError('BAD_WRAP', 'The removed member must not receive the new group key')
     }
-    await this.activity(this.sql, groupId, actor.participantId, 'member.removed', encrypted ? ENCRYPTED_ACTIVITY : `${target.display_name} left the group`, { participantId })
+    await this.sql.tx(async (sql) => {
+      await sql.query(`update memberships set removed_at = now() where group_id = $1 and participant_id = $2`, [groupId, participantId])
+      await this.pauseRecurrencesFor(groupId, participantId, sql)
+      if (encrypted && rotation) {
+        await sql.query(`update groups set encryption_epoch = $1 where id = $2`, [rotation.epoch, groupId])
+        for (const envelope of rotation.envelopes) {
+          await sql.query(
+            `insert into e2e_group_envelopes (group_id, epoch, user_id, sealed_key) values ($1,$2,$3,$4)
+             on conflict (group_id, epoch, user_id) do update set sealed_key = excluded.sealed_key`,
+            [groupId, rotation.epoch, envelope.userId, envelope.sealedKey],
+          )
+        }
+        if (removedUser) {
+          await sql.query(`delete from e2e_pending_wraps where group_id = $1 and user_id = $2`, [groupId, removedUser])
+          await sql.query(`delete from e2e_group_envelopes where group_id = $1 and user_id = $2`, [groupId, removedUser])
+        }
+      }
+      await this.activity(sql, groupId, actor.participantId, 'member.removed', encrypted ? ENCRYPTED_ACTIVITY : `${target.display_name} left the group`, { participantId })
+    })
   }
 
   async rotateGroup(actor: Actor, groupId: string, epoch: number, envelopes: { userId: string; sealedKey: string }[]) {
@@ -2597,8 +2599,8 @@ export class Repo {
     ])
   }
 
-  private async pauseRecurrencesFor(groupId: string, participantId: string) {
-    const rows = await this.sql.query<{ id: string; payers: string; shares: string }>(
+  private async pauseRecurrencesFor(groupId: string, participantId: string, sql: Sql = this.sql) {
+    const rows = await sql.query<{ id: string; payers: string; shares: string }>(
       `select id, payers, shares from recurrences where group_id = $1 and paused = false`,
       [groupId],
     )
@@ -2608,7 +2610,7 @@ export class Repo {
         ...(JSON.parse(row.shares) as { participantId: string }[]),
       ].map((entry) => entry.participantId)
       if (ids.includes(participantId)) {
-        await this.sql.query(`update recurrences set paused = true, pause_reason = 'member_removed' where id = $1`, [row.id])
+        await sql.query(`update recurrences set paused = true, pause_reason = 'member_removed' where id = $1`, [row.id])
       }
     }
   }

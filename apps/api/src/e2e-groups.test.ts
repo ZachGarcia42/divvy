@@ -262,7 +262,11 @@ describe('encrypted new groups', () => {
     expect(home.status).toBe(200)
     const preview = await alex.call('GET', '/api/me/deletion-preview')
     expect(preview.status).toBe(200)
-    const removed = await alex.call('POST', `/api/groups/${groupId}/members/${added.json.participantId}/remove`, {})
+    const nextKey = generateGroupKey()
+    const removed = await alex.call('POST', `/api/groups/${groupId}/members/${added.json.participantId}/remove`, {
+      epoch: 2,
+      envelopes: [{ userId: (await alex.call('GET', '/api/me')).json.userId, sealedKey: bytesToBase64(sealTo(keys.boxPublic, nextKey)) }],
+    })
     expect(removed.status).toBe(200)
     const deleted = await alex.call('POST', '/api/me/delete', {})
     expect(deleted.status).toBe(200)
