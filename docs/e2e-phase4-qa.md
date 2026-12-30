@@ -44,6 +44,10 @@ Repeat on iOS, Android and web.
 
 New writes after migration must use the current epoch. The retained plaintext is intentional and must not be deleted by this PR.
 
+## Performance targets
+
+p95 over 5 runs on scratch: migrating the largest group 60 s; open of that group after migration follows the phase 2 budget.
+
 ## Rollback
 
 Turn the flag off. Plaintext copies are still in the database. Do not drop ciphertext or plaintext.
