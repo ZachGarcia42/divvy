@@ -92,6 +92,21 @@ describe('client-side migration', () => {
     expect(row[0]).toMatchObject({ name: 'Lake trip', description: 'Canoe', plaintext_retained: true })
   })
 
+  it('returns 409 when another member already holds the migration lock', async () => {
+    const sql = await createMemorySql()
+    const { app } = createApp(sql, { dev: true, rateFor: async () => '1', devSigninEmails: null, rateLimit: false, webOrigin: ORIGIN, rpId: 'localhost', e2e: true })
+    const alex = await user(app, 'alex@example.com')
+    const sam = await user(app, 'sam@example.com')
+    const created = await alex.call('POST', '/api/groups', { name: 'Lake trip', currency: 'USD', timezone: 'UTC' })
+    const groupId = created.json.group.id as string
+    const link = await alex.call('POST', `/api/groups/${groupId}/invite-link`)
+    expect((await sam.call('POST', `/api/invites/${link.json.token}/accept`)).status).toBe(200)
+    expect((await alex.call('POST', `/api/groups/${groupId}/e2e/migrate/start`)).status).toBe(200)
+    const blocked = await sam.call('POST', `/api/groups/${groupId}/e2e/migrate/start`)
+    expect(blocked.status).toBe(409)
+    expect(blocked.json.error.code).toBe('MIGRATING')
+  })
+
   it('does not migrate while the flag is off, and leaves an unopened group plaintext', async () => {
     const sql = await createMemorySql()
     const { app } = createApp(sql, { dev: true, rateFor: async () => '1', devSigninEmails: null, rateLimit: false, e2e: false })

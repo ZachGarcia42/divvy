@@ -36,7 +36,7 @@ Open an existing group. It stays plaintext. `POST .../e2e/migrate/start` returns
 4. Confirm the database still has the original group name and expense description.
 5. Confirm the API returns `dualRead: true` plus ciphertext records.
 6. Leave a second group unopened. It stays plaintext.
-7. Start migration as one member, then try as another: the second start is refused while the lock is held.
+7. Start migration as one member, then try as another: the second start returns 409 `MIGRATING` while the lock is held.
 
 Repeat on iOS, Android and web.
 
