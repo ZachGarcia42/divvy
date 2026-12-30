@@ -3,30 +3,61 @@
  * Seed a large plaintext scratch group through the local API.
  * Usage: DIVVY_API=http://localhost:8787 node apps/api/scripts/seed-large-group.mjs
  * Does not talk to the live host. Requires the tester sign-in path (NODE_ENV unset).
+ *
+ * Node's fetch sends Sec-Fetch-Mode, which the API treats as a browser and then
+ * withholds the tester dev token. This script uses node:http and the native
+ * platform header so local sign-in can finish.
  */
+import http from 'node:http'
+import https from 'node:https'
+
 const api = process.env.DIVVY_API ?? 'http://localhost:8787'
 if (/divvy\.mooo\.com/.test(api)) {
   console.error('Refusing to seed the live host.')
   process.exit(1)
 }
 
-async function call(path, { method = 'GET', token, body } = {}) {
-  const res = await fetch(`${api}${path}`, {
-    method,
-    headers: {
-      'content-type': 'application/json',
-      'x-divvy-platform': 'ios',
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
+function call(path, { method = 'GET', token, body } = {}) {
+  const url = new URL(path, api)
+  const payload = body === undefined ? undefined : JSON.stringify(body)
+  const lib = url.protocol === 'https:' ? https : http
+  return new Promise((resolve, reject) => {
+    const req = lib.request(url, {
+      method,
+      headers: {
+        'content-type': 'application/json',
+        'x-divvy-platform': 'ios',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(payload ? { 'content-length': Buffer.byteLength(payload) } : {}),
+      },
+    }, (res) => {
+      const chunks = []
+      res.on('data', (chunk) => chunks.push(chunk))
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        let json = null
+        try { json = text ? JSON.parse(text) : null } catch { json = null }
+        if (!res.statusCode || res.statusCode >= 400) {
+          reject(new Error(`${method} ${path} ${res.statusCode} ${JSON.stringify(json)}`))
+          return
+        }
+        resolve(json)
+      })
+    })
+    req.on('error', reject)
+    if (payload) req.write(payload)
+    req.end()
   })
-  const json = await res.json().catch(() => null)
-  if (!res.ok) throw new Error(`${method} ${path} ${res.status} ${JSON.stringify(json)}`)
-  return json
 }
 
-const started = await call('/api/auth/magic-link', { method: 'POST', body: { email: 'scratch-alex@example.com' } })
-const session = await call('/api/auth/verify', { method: 'POST', body: { token: started.devToken } })
+const email = 'scratch-alex@example.com'
+const started = await call('/api/auth/magic-link', { method: 'POST', body: { email } })
+const session = typeof started.devToken === 'string'
+  ? await call('/api/auth/verify', { method: 'POST', body: { token: started.devToken } })
+  : typeof started.devCode === 'string'
+    ? await call('/api/auth/verify-code', { method: 'POST', body: { email, code: started.devCode } })
+    : null
+if (!session?.token) throw new Error('Tester sign-in did not return a session. Leave NODE_ENV unset and do not send browser fetch headers.')
 const token = session.token
 const created = await call('/api/groups', { method: 'POST', token, body: { name: 'Scratch thousand', currency: 'USD', timezone: 'UTC' } })
 const groupId = created.group.id
