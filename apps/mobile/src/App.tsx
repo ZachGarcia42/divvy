@@ -47,6 +47,9 @@ import { createOnce, joinFailure, joinedWasAlreadyMember, loadJoinView, type Joi
 import { checkStoredSession, createSessionExpiry, loadSession, saveSession, type KeyStore } from './flows/session'
 import { nameAskedKey, shouldAskName } from './flows/names'
 import { createCooldowns, emailError, LAST_EMAIL_KEY, monotonicNow, normalizeEmail, sendErrorMessage, verifyFailure, signInBack, signInStage } from './flows/signin'
+import { parseE2eConfig, type E2eConfig } from './flows/e2e'
+import { EncryptionSetup, EncryptionUnlock } from './Encryption'
+import { cachedIdentity } from './e2e/session'
 
 // expo-secure-store has no web implementation; the web build keeps the session in localStorage.
 const webStorage = (globalThis as unknown as { localStorage?: { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void } }).localStorage
@@ -86,6 +89,7 @@ async function call<T>(token: string | null, path: string, init?: RequestInit): 
         ...(init?.body ? { 'content-type': 'application/json' } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
         'x-divvy-platform': Platform.OS,
+        'x-divvy-client': '1.1.0',
         ...(init?.headers ?? {}),
       },
     })
@@ -262,6 +266,10 @@ type Me = { userId: string; email: string; participantId: string; displayName: s
 function SignedIn({ onSessionExpired, ...props }: { token: string; inviteToken: string | null; onInviteHandled: () => void; onSignedOut: () => void; onAccountDeleted: () => void; onSessionExpired: () => void }) {
   const [me, setMe] = useState<Me | null>(null)
   const [ask, setAsk] = useState<boolean | null>(null)
+  const [e2e, setE2e] = useState<E2eConfig>({ e2e: false, e2eMinClient: '1.1.0', e2eRpId: null })
+  const [e2eReady, setE2eReady] = useState(false)
+  const [needsSetup, setNeedsSetup] = useState(false)
+  const [needsUnlock, setNeedsUnlock] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -276,6 +284,16 @@ function SignedIn({ onSessionExpired, ...props }: { token: string; inviteToken: 
         setMe(found)
         const asked = found ? await AsyncStorage.getItem(nameAskedKey(found.userId)).catch(() => '1') : '1'
         if (!cancelled) setAsk(shouldAskName(found, !!asked))
+        const config = parseE2eConfig(await call(props.token, '/api/config').catch(() => ({})))
+        if (cancelled) return
+        setE2e(config)
+        if (config.e2e) {
+          const status = await call<{ hasIdentity: boolean }>(props.token, '/api/e2e/status')
+          if (cancelled) return
+          setNeedsSetup(!status.hasIdentity)
+          setNeedsUnlock(status.hasIdentity && !cachedIdentity())
+        }
+        if (!cancelled) setE2eReady(true)
       })
       .catch((reason) => {
         if (cancelled) return
@@ -285,7 +303,7 @@ function SignedIn({ onSessionExpired, ...props }: { token: string; inviteToken: 
     return () => { cancelled = true }
   }, [props.token])
 
-  if (ask === null) {
+  if (ask === null || !e2eReady) {
     return <SigningIn email={me?.email ?? null} />
   }
   if (ask && me) {
@@ -300,6 +318,13 @@ function SignedIn({ onSessionExpired, ...props }: { token: string; inviteToken: 
         onDone={finish}
       />
     )
+  }
+  const e2eCall = <T,>(path: string, init?: RequestInit) => call<T>(props.token, path, init)
+  if (e2e.e2e && needsSetup) {
+    return <EncryptionSetup call={e2eCall} rpId={e2e.e2eRpId ?? 'divvy.mooo.com'} onDone={() => { setNeedsSetup(false); setNeedsUnlock(false) }} />
+  }
+  if (e2e.e2e && needsUnlock) {
+    return <EncryptionUnlock call={e2eCall} rpId={e2e.e2eRpId ?? 'divvy.mooo.com'} onDone={() => setNeedsUnlock(false)} />
   }
   return <Ledger {...props} participantId={me?.participantId ?? null} />
 }

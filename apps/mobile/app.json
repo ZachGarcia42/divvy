@@ -9,6 +9,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "app.divvy.ledger",
+      "associatedDomains": ["webcredentials:divvy.mooo.com"],
       "config": {
         "usesNonExemptEncryption": false
       }

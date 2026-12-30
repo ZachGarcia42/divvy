@@ -1,0 +1,105 @@
+# QA: Phase 1 — crypto core, key storage, passkey PRF, recovery
+
+## What this PR covers
+
+Design phase 1 (plus the phase 0 spike pieces that passkeys need): shared crypto, wrapped identity keys, passkey PRF unlock, required recovery code, QR device-link fallback storage, key directory, well-known association files, feature flag, recovery rate limit, and the minimum client version advertised to apps.
+
+This PR does **not** encrypt groups yet. New groups stay plaintext.
+
+## Branch and flag
+
+| Item | Value |
+| --- | --- |
+| Design phase | 1 |
+| Branch | `cursor/e2e-phase1-crypto-keys-eccc` |
+| Base | `vc15` plus `ios.supportsTablet: false` |
+| Feature flag | `E2E_ENCRYPTION` |
+| Where set | Server environment variable. Values `1`, `true`, or `on` turn it on. |
+| Default | Off |
+| Production | Always off when `NODE_ENV=production`, even if the env var is set |
+| Scope | Global server flag. It is not per user or per group. |
+| Client version header | `x-divvy-client: 1.1.0` |
+| Minimum client | `1.1.0` (`/api/config.e2eMinClient`) |
+
+`NODE_ENV` unset still allows the tester sign-in path.
+
+## How to enable locally
+
+```bash
+# flag off (default)
+npm run dev
+
+# flag on
+E2E_ENCRYPTION=1 npm run dev
+```
+
+Leave `NODE_ENV` unset. Do not set production env or live secrets.
+
+Optional: `ANDROID_SHA256_CERTS` is a comma-separated list of Play/upload cert SHA-256 fingerprints for `/.well-known/assetlinks.json`. None are stored in the repo. Until this is set, the file is served with an empty fingerprint list.
+
+## Crypto parameters
+
+- PRF salt: `divvy e2e identity wrap v1`
+- Every PRF create/get uses `userVerification: 'required'`
+- PRF output → HKDF-SHA256 (`divvy e2e wrap key v1`) → wrapping key
+- Recovery code: 24 Crockford base32 characters = 120 bits
+- Argon2id: opslimit `t=2`, memlimit `m=19456` KiB, parallelism `p=1`, 32-byte output, then HKDF
+
+## Flag off
+
+1. Sign in with the sample apartment or a tester email.
+2. Create a group, add an expense, attach a receipt.
+3. Confirm `/api/config` has `e2e: false`.
+4. Confirm `/api/e2e/status` is 404.
+5. Confirm there is no encryption setup or unlock screen.
+6. Confirm iOS is still iPhone-only (`supportsTablet: false`).
+
+## Flag on
+
+### iOS 18.4+
+1. Sign in. After the name prompt, set up encryption.
+2. Approve the passkey with Face ID. Confirm `userVerification` is required.
+3. Save the recovery code. Setup must refuse to finish until the code is typed back.
+4. Kill and reopen the app. Unlock with the passkey.
+5. Sign out, sign in, unlock again.
+
+### iOS 15.1–18.3
+1. Passkey PRF is unavailable. Setup still requires saving a recovery code.
+2. Unlock with the recovery code.
+3. On a second device that already has the key, start QR/device linking and confirm the server stores only a sealed blob.
+
+### Android
+1. Repeat setup, recovery confirmation, and unlock.
+2. If PRF is missing, use the recovery code.
+
+### Web (`/app`)
+1. Repeat setup and unlock in the browser. The accepted risk is that this JS is served by the API host.
+2. Confirm the recovery code is required.
+
+## Leak checks
+
+- Database `e2e_key_wraps.wrapped_blob` is not the raw private key or the recovery code.
+- Recovery GET is limited to 5 tries per user per 15 minutes, then 429.
+- Another signed-in user cannot fetch someone else's recovery blob.
+- Account deletion removes passkeys, wraps, identity public keys, and device-link rows.
+- API logs must not contain recovery codes or private keys.
+
+## Association files
+
+- `GET /.well-known/apple-app-site-association` returns `webcredentials.apps = ["5E845TX3E6.app.divvy.ledger"]`
+- `GET /.well-known/assetlinks.json` returns package `app.divvy.ledger`
+- Other `/.well-known/*` paths stay 404
+
+## Rollback
+
+Turn `E2E_ENCRYPTION` off (or leave it unset) and restart the API. Existing plaintext groups are unchanged. Key tables stay in place and unused. No plaintext is deleted.
+
+## Still open after this PR
+
+- Encrypted groups, photos, comments, activity
+- Membership rotation and stale-epoch rejection
+- Client-side migration of existing groups
+- Recurring expenses, CSV/search/charts, notification copy
+- Real-device PRF confirmation
+- Store export-compliance filing (documented later, not filed)
+- Android cert fingerprints on the live host
