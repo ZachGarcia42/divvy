@@ -45,6 +45,24 @@ Recurrence rows, tick output, CSV errors, notifications and logs must not contai
 
 Read `docs/e2e-export-compliance.md`. Confirm `usesNonExemptEncryption` is still false and no store build number changed.
 
+## Performance targets
+
+p95 over 5 runs on a scratch server, not the live host:
+
+- Open a 1,000-expense, 50-member group: 2.0 s mobile, 1.5 s web
+- Cold start with a cached key: 3.0 s
+- Home with 100 groups: 2.0 s
+- Search 5,000 expenses: 1.0 s
+- Recovery unlock: 3 s on a Pixel, 5 s on the oldest supported phone
+- Passkey unlock after the prompt: 2 s
+- 5 MB photo encrypt and upload, or download and decrypt: 3 s on Wi-Fi
+- Feed and charts: at most 1.5× the current plaintext time
+- Rotation for 50 members: 5 s
+- Migrating the largest group: 60 s
+- Memory growth under 150 MB, no OOM
+
+Seed a large scratch group with `DIVVY_API=http://localhost:8787 node apps/api/scripts/seed-large-group.mjs`. The script refuses `divvy.mooo.com`.
+
 ## Rollback
 
 Turn the flag off. Plaintext recurrences keep ticking. Do not delete retained plaintext or ciphertext.
