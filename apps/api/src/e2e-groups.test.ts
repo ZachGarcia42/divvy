@@ -154,6 +154,127 @@ describe('encrypted new groups', () => {
     expect(blocked.json.error.code).toBe('UPDATE_REQUIRED')
   })
 
+  it('writes nothing when the flag is off and an encrypted create is requested', async () => {
+    const { sql, app } = await setup(false)
+    const alex = await user(app, 'alex@example.com')
+    const beforeGroups = await sql.query('select id from groups')
+    const beforeMembers = await sql.query('select group_id from memberships')
+    const created = await alex.call('POST', '/api/groups', {
+      name: 'Trip',
+      currency: 'USD',
+      timezone: 'UTC',
+      encrypted: { nameCiphertext: 'x'.repeat(24), envelope: 'y'.repeat(24), epoch: 1 },
+    })
+    expect(created.status).toBe(404)
+    expect(await sql.query('select id from groups')).toEqual(beforeGroups)
+    expect(await sql.query('select group_id from memberships')).toEqual(beforeMembers)
+  })
+
+  it('rejects plaintext names, emojis and category labels on encrypted groups', async () => {
+    const { sql, app } = await setup(true)
+    const alex = await user(app, 'alex@example.com')
+    const keys = await setupKeys(alex.call)
+    const groupKey = generateGroupKey()
+    const created = await alex.call('POST', '/api/groups', {
+      currency: 'USD',
+      timezone: 'UTC',
+      encrypted: {
+        nameCiphertext: bytesToBase64(encryptRecord(groupKey, 'group', { name: SECRET }, recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch: 1, version: 1 }))),
+        envelope: bytesToBase64(sealTo(keys.boxPublic, groupKey)),
+        epoch: 1,
+      },
+    })
+    const groupId = created.json.group.id as string
+    const renamed = await alex.call('PATCH', `/api/groups/${groupId}`, { name: 'PLAINTEXT_RENAME_91', emoji: '🚕' })
+    expect(renamed.status).toBe(400)
+    expect(renamed.json.error.code).toBe('BAD_CIPHERTEXT')
+    const stored = await sql.query<{ name: string; emoji: string | null }>(`select name, emoji from groups where id = $1`, [groupId])
+    expect(stored[0]?.name).toBe('Encrypted group')
+    expect(stored[0]?.emoji ?? null).toBeNull()
+    expect(JSON.stringify(stored)).not.toContain('PLAINTEXT_RENAME_91')
+
+    const cipherName = bytesToBase64(encryptRecord(groupKey, 'group', { name: 'PLAINTEXT_RENAME_91' }, recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch: 1, version: 1 })))
+    const sealed = await alex.call('PATCH', `/api/groups/${groupId}`, { nameCiphertext: cipherName, epoch: 1 })
+    expect(sealed.status).toBe(200)
+    expect((await sql.query<{ name: string }>(`select name from groups where id = $1`, [groupId]))[0]?.name).toBe('Encrypted group')
+
+    const label = 'CATEGORY_CANARY_55'
+    const plainCategory = await alex.call('POST', `/api/groups/${groupId}/categories`, { label })
+    expect(plainCategory.status).toBe(400)
+    expect(plainCategory.json.error.code).toBe('BAD_CIPHERTEXT')
+    const categoryIdProbe = await sql.query(`select label from categories where group_id = $1`, [groupId])
+    expect(JSON.stringify(categoryIdProbe)).not.toContain(label)
+
+    const categoryCipher = bytesToBase64(encryptRecord(groupKey, 'category', { label }, recordAad({ groupId, recordId: 'pending', type: 'category', epoch: 1, version: 1 })))
+    const encryptedCategory = await alex.call('POST', `/api/groups/${groupId}/categories`, { epoch: 1, ciphertext: categoryCipher })
+    expect(encryptedCategory.status).toBe(200)
+    const labels = JSON.stringify(await sql.query(`select label from categories where group_id = $1`, [groupId]))
+    expect(labels).not.toContain(label)
+    const records = JSON.stringify(await sql.query(`select ciphertext from e2e_records where group_id = $1 and record_type = 'category'`, [groupId]))
+    expect(records).not.toContain(label)
+  })
+
+  it('lets account deletion and member removal proceed after an encrypted settlement', async () => {
+    const { app } = await setup(true)
+    const alex = await user(app, 'alex@example.com')
+    const keys = await setupKeys(alex.call)
+    const groupKey = generateGroupKey()
+    const created = await alex.call('POST', '/api/groups', {
+      currency: 'USD',
+      timezone: 'UTC',
+      encrypted: {
+        nameCiphertext: bytesToBase64(encryptRecord(groupKey, 'group', { name: 'Cabin' }, recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch: 1, version: 1 }))),
+        envelope: bytesToBase64(sealTo(keys.boxPublic, groupKey)),
+        epoch: 1,
+      },
+    })
+    const groupId = created.json.group.id as string
+    const added = await alex.call('POST', `/api/groups/${groupId}/people`, {
+      displayName: 'Sam',
+      epoch: 1,
+      nameCiphertext: bytesToBase64(encryptRecord(groupKey, 'member', { name: 'Sam' }, recordAad({ groupId, recordId: 'pending', type: 'member', epoch: 1, version: 1 }))),
+    })
+    expect(added.status).toBe(200)
+    const settled = await alex.call('POST', `/api/groups/${groupId}/settlements`, {
+      epoch: 1,
+      ciphertext: bytesToBase64(encryptRecord(groupKey, 'settlement', { minor: 500 }, recordAad({ groupId, recordId: 's1', type: 'settlement', epoch: 1, version: 1 }))),
+    })
+    expect(settled.status).toBe(200)
+    const home = await alex.call('GET', '/api/home')
+    expect(home.status).toBe(200)
+    const preview = await alex.call('GET', '/api/me/deletion-preview')
+    expect(preview.status).toBe(200)
+    const removed = await alex.call('POST', `/api/groups/${groupId}/members/${added.json.participantId}/remove`, {})
+    expect(removed.status).toBe(200)
+    const deleted = await alex.call('POST', '/api/me/delete', {})
+    expect(deleted.status).toBe(200)
+  })
+
+  it('returns forbidden to a non-member before checking the epoch', async () => {
+    const { app } = await setup(true)
+    const alex = await user(app, 'alex@example.com')
+    const outsider = await user(app, 'outsider@example.com')
+    const keys = await setupKeys(alex.call)
+    const groupKey = generateGroupKey()
+    const created = await alex.call('POST', '/api/groups', {
+      currency: 'USD',
+      timezone: 'UTC',
+      encrypted: {
+        nameCiphertext: bytesToBase64(encryptRecord(groupKey, 'group', { name: 'Cabin' }, recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch: 1, version: 1 }))),
+        envelope: bytesToBase64(sealTo(keys.boxPublic, groupKey)),
+        epoch: 1,
+      },
+    })
+    const groupId = created.json.group.id as string
+    const expense = await outsider.call('POST', `/api/groups/${groupId}/expenses`, { epoch: 0, ciphertext: bytesToBase64(randomBytes(40)) })
+    expect(expense.status).toBe(403)
+    expect(expense.json.error.code).toBe('FORBIDDEN')
+    const settlement = await outsider.call('POST', `/api/groups/${groupId}/settlements`, { epoch: 0, ciphertext: bytesToBase64(randomBytes(40)) })
+    expect(settlement.status).toBe(403)
+    const comment = await outsider.call('POST', `/api/groups/${groupId}/comments`, { targetType: 'expense', targetId: groupId, epoch: 0, ciphertext: bytesToBase64(randomBytes(40)) })
+    expect(comment.status).toBe(403)
+  })
+
   it('keeps flag-off and unencrypted groups on the old plaintext path', async () => {
     const { app } = await setup(false)
     const alex = await user(app, 'alex@example.com', '1.0.0')

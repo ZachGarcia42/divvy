@@ -713,7 +713,7 @@ export function createApp(sql: Sql, options?: {
   app.get('/api/groups/:id', async (c) => c.json(await repo.groupDetail(await actor(c), c.req.param('id'), c.req.header('x-divvy-client'))))
   app.patch('/api/groups/:id', async (c) => {
     const body = await c.req.json()
-    return c.json(await repo.updateGroup(await actor(c), c.req.param('id'), body))
+    return c.json(await repo.updateGroup(await actor(c), c.req.param('id'), body, c.req.header('x-divvy-client') ?? ''))
   })
   app.post('/api/groups/:id/archive', async (c) => c.json(await repo.archive(await actor(c), c.req.param('id'), true)))
   app.post('/api/groups/:id/unarchive', async (c) => c.json(await repo.archive(await actor(c), c.req.param('id'), false)))
@@ -732,9 +732,9 @@ export function createApp(sql: Sql, options?: {
     await repo.removeMember(await actor(c), c.req.param('id'), c.req.param('participantId'))
     return c.json({ ok: true })
   })
-  app.post('/api/groups/:id/categories', async (c) => c.json(await repo.createCategory(await actor(c), c.req.param('id'), (await c.req.json<{ label: string }>()).label)))
+  app.post('/api/groups/:id/categories', async (c) => c.json(await repo.createCategory(await actor(c), c.req.param('id'), await c.req.json())))
   app.patch('/api/groups/:id/categories/:categoryId', async (c) => {
-    await repo.renameCategory(await actor(c), c.req.param('id'), c.req.param('categoryId'), (await c.req.json<{ label: string }>()).label)
+    await repo.renameCategory(await actor(c), c.req.param('id'), c.req.param('categoryId'), await c.req.json())
     return c.json({ ok: true })
   })
   app.delete('/api/groups/:id/categories/:categoryId', async (c) => {

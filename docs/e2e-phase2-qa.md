@@ -45,6 +45,14 @@ Leave `NODE_ENV` unset.
 
 Add a name-only person to an encrypted group. `participants.display_name` for that person is null. The name lives only in the encrypted member record. A planted canary name must not appear in the participants table.
 
+`PATCH /api/groups/:id` with a plaintext `name` or `emoji` returns 400 `BAD_CIPHERTEXT` and leaves `groups.name` as `Encrypted group`. Send `nameCiphertext` instead. A plaintext custom category label is rejected the same way; the label is stored only as an encrypted group record.
+
+With the flag off, `POST /api/groups` that includes `encrypted` returns 404 and inserts no group or membership.
+
+After an encrypted settlement, home, deletion preview, member removal and account deletion succeed. The server does not recompute balances from the zero placeholder amounts.
+
+A non-member who posts an expense, settlement or comment with a stale epoch gets 403 `FORBIDDEN`, not 409 `STALE_EPOCH`.
+
 ## Leak checks
 
 Search the database, photo folder, activity, notifications and API error bodies for a unique expense description and amount. They must not appear for an encrypted group.

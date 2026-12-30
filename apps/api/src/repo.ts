@@ -64,6 +64,7 @@ import {
   ENCRYPTED_NOTICE_BODY,
   ENCRYPTED_NOTICE_TITLE,
   assertClientCanOpenEncrypted,
+  assertCiphertext,
   assertCurrentEpoch,
   envelopeFor,
   groupEncryption,
@@ -357,6 +358,8 @@ export class Repo {
         continue
       }
       const group = await this.mustGroup(membership.group_id)
+      const encryption = await groupEncryption(this.sql, membership.group_id)
+      if (encryption?.encryption_state === 'encrypted') continue
       const ledger = await this.loadLedger(membership.group_id)
       const netMinor = participantNets(ledger.expenses, ledger.settlements).get(actor.participantId) ?? 0
       if (netMinor !== 0) {
@@ -585,6 +588,7 @@ export class Repo {
   }
 
   async createGroup(actor: Actor, input: { name: string; currency: string; timezone: string; emoji?: string | null; encrypted?: EncryptedCreate; clientVersion?: string }) {
+    if (input.encrypted && !this.deps.e2e) throw new LedgerError('NOT_FOUND', 'Not found')
     if (this.deps.e2e && input.encrypted) assertClientCanOpenEncrypted(input.clientVersion)
     const name = input.encrypted ? ENCRYPTED_GROUP_NAME : cleanName(input.name)
     const emoji = input.encrypted ? null : cleanEmoji(input.emoji) ?? null
@@ -603,7 +607,6 @@ export class Repo {
       [id, actor.participantId],
     )
     if (input.encrypted) {
-      if (!this.deps.e2e) throw new LedgerError('NOT_FOUND', 'Not found')
       await markGroupEncrypted(this.sql, id, input.encrypted, actor.userId, this.deps.now().toISOString())
       await this.activity(this.sql, id, actor.participantId, 'group.created', ENCRYPTED_ACTIVITY, {})
     } else {
@@ -709,13 +712,32 @@ export class Repo {
     currency?: string
     muted?: boolean
     emoji?: string | null
-  }) {
+    nameCiphertext?: string
+    emojiCiphertext?: string | null
+    epoch?: number
+  }, clientVersion?: string) {
     await this.requireMember(actor, groupId)
     const group = await this.mustGroup(groupId)
-    const emoji = cleanEmoji(patch.emoji)
-    if (emoji !== undefined) await this.sql.query(`update groups set emoji = $1 where id = $2`, [emoji, groupId])
-    if (patch.name !== undefined) {
-      await this.sql.query(`update groups set name = $1 where id = $2`, [cleanName(patch.name), groupId])
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state === 'encrypted') {
+      if (patch.name !== undefined || patch.emoji !== undefined) {
+        throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted groups accept a name or emoji only as ciphertext')
+      }
+      if (patch.nameCiphertext !== undefined || patch.emojiCiphertext !== undefined) {
+        assertCurrentEpoch(Number(encryption.encryption_epoch), patch.epoch)
+        if (patch.nameCiphertext !== undefined) {
+          await this.sql.query(`update groups set name = $1, name_ciphertext = $2 where id = $3`, [ENCRYPTED_GROUP_NAME, assertCiphertext(patch.nameCiphertext, 'group name'), groupId])
+        }
+        if (patch.emojiCiphertext !== undefined) {
+          await this.sql.query(`update groups set emoji = null, emoji_ciphertext = $1 where id = $2`, [patch.emojiCiphertext == null ? null : assertCiphertext(patch.emojiCiphertext, 'group emoji'), groupId])
+        }
+      }
+    } else {
+      const emoji = cleanEmoji(patch.emoji)
+      if (emoji !== undefined) await this.sql.query(`update groups set emoji = $1 where id = $2`, [emoji, groupId])
+      if (patch.name !== undefined) {
+        await this.sql.query(`update groups set name = $1 where id = $2`, [cleanName(patch.name), groupId])
+      }
     }
     if (patch.timezone) {
       calendarDateInTimeZone(patch.timezone, this.deps.now())
@@ -760,7 +782,7 @@ export class Repo {
       assertSupportedCurrency(nextCurrency)
       await this.changeCurrency(actor, group, nextCurrency)
     }
-    return this.groupDetail(actor, groupId)
+    return this.groupDetail(actor, groupId, clientVersion)
   }
 
   async archive(actor: Actor, groupId: string, archived: boolean) {
@@ -935,10 +957,13 @@ export class Repo {
 
   async removeMember(actor: Actor, groupId: string, participantId: string) {
     await this.requireMember(actor, groupId)
-    const ledger = await this.loadLedger(groupId)
-    const net = participantNets(ledger.expenses, ledger.settlements).get(participantId) ?? 0
-    if (!canRemove(net)) {
-      throw new LedgerError('OUTSTANDING', 'Settle their balance before removing them. Forgiveness is a settlement with a note.')
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state !== 'encrypted') {
+      const ledger = await this.loadLedger(groupId)
+      const net = participantNets(ledger.expenses, ledger.settlements).get(participantId) ?? 0
+      if (!canRemove(net)) {
+        throw new LedgerError('OUTSTANDING', 'Settle their balance before removing them. Forgiveness is a settlement with a note.')
+      }
     }
     const accounts = await this.sql.query<{ participant_id: string }>(
       `select m.participant_id from memberships m
@@ -976,17 +1001,37 @@ export class Repo {
     await this.activity(this.sql, groupId, actor.participantId, 'group.defaults', `${actor.displayName} updated the default split`, {})
   }
 
-  async createCategory(actor: Actor, groupId: string, label: string) {
+  async createCategory(actor: Actor, groupId: string, input: string | { label?: string; ciphertext?: string; epoch?: number }) {
     await this.requireMember(actor, groupId)
+    const body = typeof input === 'string' ? { label: input } : input
+    const encryption = await groupEncryption(this.sql, groupId)
     const id = newId()
-    await this.sql.query(`insert into categories (id, group_id, label, fixed) values ($1,$2,$3,false)`, [id, groupId, cleanName(label)])
-    return { id, label: cleanName(label), fixed: false }
+    if (encryption?.encryption_state === 'encrypted') {
+      if (body.label !== undefined) throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted category labels must be sent as ciphertext')
+      assertCurrentEpoch(Number(encryption.encryption_epoch), body.epoch)
+      const ciphertext = assertCiphertext(body.ciphertext, 'category label')
+      await this.sql.query(`insert into categories (id, group_id, label, fixed) values ($1,$2,'',false)`, [id, groupId])
+      await putRecord(this.sql, groupId, id, 'category', Number(encryption.encryption_epoch), 1, ciphertext, this.deps.now().toISOString())
+      return { id, label: '', fixed: false }
+    }
+    const label = cleanName(body.label ?? '')
+    await this.sql.query(`insert into categories (id, group_id, label, fixed) values ($1,$2,$3,false)`, [id, groupId, label])
+    return { id, label, fixed: false }
   }
 
-  async renameCategory(actor: Actor, groupId: string, categoryId: string, label: string) {
+  async renameCategory(actor: Actor, groupId: string, categoryId: string, input: string | { label?: string; ciphertext?: string; epoch?: number }) {
     await this.requireMember(actor, groupId)
     const category = await this.mustCategory(categoryId, groupId)
-    await this.sql.query(`update categories set label = $1 where id = $2`, [cleanName(label), category.id])
+    const body = typeof input === 'string' ? { label: input } : input
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state === 'encrypted') {
+      if (body.label !== undefined) throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted category labels must be sent as ciphertext')
+      assertCurrentEpoch(Number(encryption.encryption_epoch), body.epoch)
+      await this.sql.query(`update categories set label = '' where id = $1`, [category.id])
+      await putRecord(this.sql, groupId, category.id, 'category', Number(encryption.encryption_epoch), 2, assertCiphertext(body.ciphertext, 'category label'), this.deps.now().toISOString())
+      return
+    }
+    await this.sql.query(`update categories set label = $1 where id = $2`, [cleanName(body.label ?? ''), category.id])
   }
 
   async deleteCategory(actor: Actor, groupId: string, categoryId: string) {
@@ -1004,9 +1049,9 @@ export class Repo {
   }
 
   async createExpense(actor: Actor, groupId: string, input: ExpenseInput) {
+    await this.requireMember(actor, groupId)
     const encrypted = await this.encryptedWrite(groupId, input.epoch)
     if (encrypted) {
-      await this.requireMember(actor, groupId)
       const id = typeof (input as { id?: string }).id === 'string' && /^[0-9a-f-]{36}$/i.test((input as { id?: string }).id!) ? (input as { id: string }).id : newId()
       const ciphertext = input.ciphertext
       if (typeof ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted expenses must be sent as ciphertext')
@@ -1169,9 +1214,9 @@ export class Repo {
   }
 
   async createSettlement(actor: Actor, groupId: string, input: { fromId: string; toId: string; minor: number; date?: string; note?: string; epoch?: number; ciphertext?: string }) {
+    await this.requireMember(actor, groupId)
     const encrypted = await this.encryptedWrite(groupId, input.epoch)
     if (encrypted) {
-      await this.requireMember(actor, groupId)
       if (typeof input.ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted settlements must be sent as ciphertext')
       const id = newId()
       await this.sql.query(
@@ -1288,6 +1333,8 @@ export class Repo {
       const other = await this.membership(membership.group_id, otherParticipantId)
       if (!other || other.removed_at) continue
       const group = await this.mustGroup(membership.group_id)
+      const encryption = await groupEncryption(this.sql, membership.group_id)
+      if (encryption?.encryption_state === 'encrypted') continue
       const ledger = await this.loadLedger(membership.group_id)
       const edge = paymentBetween(
         suggestedPayments(ledger.expenses, ledger.settlements, group.simplify),
@@ -1339,6 +1386,8 @@ export class Repo {
     )
     const home: ChartExpense[] = []
     for (const membership of memberships) {
+      const encryption = await groupEncryption(this.sql, membership.group_id)
+      if (encryption?.encryption_state === 'encrypted') continue
       const ledger = await this.loadLedger(membership.group_id)
       for (const expense of ledger.chartExpenses) {
         if (expense.deleted || expense.date < from || expense.date > to) continue
@@ -1434,9 +1483,9 @@ export class Repo {
   }
 
   async addComment(actor: Actor, groupId: string, targetType: unknown, targetId: unknown, body: unknown, extra?: { epoch?: number; ciphertext?: string }) {
+    await this.requireMember(actor, groupId)
     const encrypted = await this.encryptedWrite(groupId, extra?.epoch)
     if (encrypted) {
-      await this.requireMember(actor, groupId)
       if (typeof extra?.ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted comments must be sent as ciphertext')
       const id = newId()
       await this.sql.query(
@@ -1686,6 +1735,10 @@ export class Repo {
 
   async nudge(actor: Actor, groupId: string, toParticipantId: string) {
     const { group } = await this.requireMember(actor, groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state === 'encrypted') {
+      throw new LedgerError('ENCRYPTED', 'Nudges for this encrypted group are decided on the device')
+    }
     const today = calendarDateInTimeZone(group.timezone, this.deps.now())
     const ledger = await this.loadLedger(groupId)
     const edge = paymentBetween(suggestedPayments(ledger.expenses, ledger.settlements, group.simplify), actor.participantId, toParticipantId)
@@ -2742,12 +2795,12 @@ export class Repo {
 
   private async balanceSummary(groupId: string, participantId: string) {
     const group = await this.mustGroup(groupId)
-    const ledger = await this.loadLedger(groupId)
-    const net = participantNets(ledger.expenses, ledger.settlements).get(participantId) ?? 0
-    const members = this.labeledMembers(await this.memberRows(groupId)).filter((member) => !member.removed_at).map((member) => member.display_name)
     const encryption = await groupEncryption(this.sql, groupId)
     const encrypted = encryption?.encryption_state === 'encrypted'
-    const latest = encrypted ? undefined : ledger.views
+    const ledger = encrypted ? null : await this.loadLedger(groupId)
+    const net = ledger ? participantNets(ledger.expenses, ledger.settlements).get(participantId) ?? 0 : 0
+    const members = this.labeledMembers(await this.memberRows(groupId)).filter((member) => !member.removed_at).map((member) => member.display_name)
+    const latest = encrypted ? undefined : ledger?.views
       .filter((expense) => !expense.deleted)
       .sort((a, b) => b.date.localeCompare(a.date))[0]
     return {
