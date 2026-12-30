@@ -780,8 +780,10 @@ export class Repo {
     await this.sql.query(`delete from groups where id = $1`, [groupId])
   }
 
-  async addPerson(actor: Actor, groupId: string, input: { displayName?: string; email?: string }) {
+  async addPerson(actor: Actor, groupId: string, input: { displayName?: string; email?: string; epoch?: number; nameCiphertext?: string }) {
     const { group } = await this.requireMember(actor, groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    const encrypted = encryption?.encryption_state === 'encrypted'
     if (input.email) {
       const email = normalizeEmail(input.email)
       await this.assertInviteCap(actor.userId)
@@ -803,19 +805,27 @@ export class Repo {
         return { status: 'invited' as const }
       }
       const participantId = newId()
-      const name = cleanName(input.displayName || email.split('@')[0] || 'New person')
-      await this.sql.query(`insert into participants (id, display_name, email) values ($1,$2,$3)`, [participantId, name, email])
+      const name = encrypted ? null : cleanName(input.displayName || email.split('@')[0] || 'New person')
+      if (encrypted) await this.storeEncryptedMemberName(groupId, participantId, encryption!, input)
+      await this.sql.query(`insert into participants (id, display_name, email) values ($1,$2,$3)`, [participantId, name, encrypted ? null : email])
       await this.sql.query(`insert into memberships (group_id, participant_id) values ($1,$2)`, [groupId, participantId])
-      await this.sendEmail(email, `You were added to ${group.name} on Divvy`, `${actor.displayName} added you to ${group.name}. Sign in with this email to claim the history.\n${this.deps.webOrigin}`)
-      await this.activity(this.sql, groupId, actor.participantId, 'member.added', `${actor.displayName} added ${name}`, { participantId })
+      await this.sendEmail(email, `You were added to ${encrypted ? 'a Divvy group' : group.name} on Divvy`, `${actor.displayName} added you to ${encrypted ? 'a Divvy group' : group.name}. Sign in with this email to claim the history.\n${this.deps.webOrigin}`)
+      await this.activity(this.sql, groupId, actor.participantId, 'member.added', encrypted ? ENCRYPTED_ACTIVITY : `${actor.displayName} added ${name}`, { participantId })
       return { status: 'added' as const, participantId, suggestDefault: true }
     }
-    const name = cleanName(input.displayName ?? '')
+    const name = encrypted ? null : cleanName(input.displayName ?? '')
     const participantId = newId()
+    if (encrypted) await this.storeEncryptedMemberName(groupId, participantId, encryption!, input)
     await this.sql.query(`insert into participants (id, display_name) values ($1,$2)`, [participantId, name])
     await this.sql.query(`insert into memberships (group_id, participant_id) values ($1,$2)`, [groupId, participantId])
-    await this.activity(this.sql, groupId, actor.participantId, 'member.added', `${actor.displayName} added ${name}`, { participantId })
+    await this.activity(this.sql, groupId, actor.participantId, 'member.added', encrypted ? ENCRYPTED_ACTIVITY : `${actor.displayName} added ${name}`, { participantId })
     return { status: 'added' as const, participantId, suggestDefault: true }
+  }
+
+  private async storeEncryptedMemberName(groupId: string, participantId: string, encryption: { encryption_epoch: number }, input: { nameCiphertext?: string; epoch?: number }) {
+    assertCurrentEpoch(Number(encryption.encryption_epoch), input.epoch)
+    if (typeof input.nameCiphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted member names must be sent as ciphertext')
+    await putRecord(this.sql, groupId, participantId, 'member', Number(encryption.encryption_epoch), 1, input.nameCiphertext, this.deps.now().toISOString())
   }
 
   async groupInviteLink(actor: Actor, groupId: string) {

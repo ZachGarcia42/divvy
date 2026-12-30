@@ -336,6 +336,7 @@ alter table groups add column if not exists encryption_state text not null defau
 alter table groups add column if not exists encryption_epoch integer not null default 0;
 alter table groups add column if not exists name_ciphertext text;
 alter table groups add column if not exists emoji_ciphertext text;
+alter table participants alter column display_name drop not null;
 
 create table if not exists e2e_group_envelopes (
   group_id text not null references groups(id) on delete cascade,

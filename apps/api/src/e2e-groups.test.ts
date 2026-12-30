@@ -132,6 +132,18 @@ describe('encrypted new groups', () => {
     expect(dump).not.toContain(SECRET)
     expect(dump).not.toContain('4200')
 
+    const canary = 'CANARY_NAME_ONLY_77'
+    const added = await alex.call('POST', `/api/groups/${groupId}/people`, {
+      displayName: canary,
+      epoch: 1,
+      nameCiphertext: bytesToBase64(encryptRecord(groupKey, 'member', { name: canary }, recordAad({ groupId, recordId: 'pending', type: 'member', epoch: 1, version: 1 }))),
+    })
+    expect(added.status).toBe(200)
+    const people = JSON.stringify(await sql.query('select id, display_name, email from participants'))
+    expect(people).not.toContain(canary)
+    const stored = await sql.query<{ display_name: string | null }>(`select display_name from participants where id = $1`, [added.json.participantId])
+    expect(stored[0]?.display_name ?? null).toBeNull()
+
     const stale = await alex.call('POST', `/api/groups/${groupId}/expenses`, { epoch: 0, ciphertext: bytesToBase64(randomBytes(40)) })
     expect(stale.status).toBe(409)
     expect(stale.json.error.code).toBe('STALE_EPOCH')

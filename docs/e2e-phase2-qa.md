@@ -41,11 +41,19 @@ Leave `NODE_ENV` unset.
 5. Add a comment through the API. The `comments.body` column stays empty.
 6. Open the group from an old client (`x-divvy-client: 1.0.0` or no header). Expect 426 `UPDATE_REQUIRED` and the message to update Divvy.
 
+## Name-only people
+
+Add a name-only person to an encrypted group. `participants.display_name` for that person is null. The name lives only in the encrypted member record. A planted canary name must not appear in the participants table.
+
 ## Leak checks
 
 Search the database, photo folder, activity, notifications and API error bodies for a unique expense description and amount. They must not appear for an encrypted group.
 
 A write with an epoch older than the group's current epoch returns 409 `STALE_EPOCH`.
+
+## Performance targets
+
+p95 over 5 runs on scratch: open a 1,000-expense 50-member group 2.0 s mobile / 1.5 s web; home with 100 groups 2.0 s; 5 MB photo encrypt+upload or download+decrypt 3 s on Wi-Fi; feed and charts at most 1.5× the current plaintext time; memory growth under 150 MB with no OOM.
 
 ## Rollback
 
