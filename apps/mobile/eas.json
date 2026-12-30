@@ -41,6 +41,18 @@
       "extends": "production",
       "credentialsSource": "local",
       "autoIncrement": true
+    },
+    "e2e-scratch": {
+      "distribution": "internal",
+      "developmentClient": false,
+      "android": {
+        "buildType": "apk",
+        "gradleCommand": ":app:assembleDebug"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://e2e-scratch.invalid",
+        "EXPO_PUBLIC_E2E_RP_ID": "e2e-scratch.invalid"
+      }
     }
   },
   "submit": {

@@ -35,7 +35,21 @@ E2E_ENCRYPTION=1 npm run dev
 
 Leave `NODE_ENV` unset. Do not set production env or live secrets.
 
-Optional: `ANDROID_SHA256_CERTS` is a comma-separated list of Play/upload cert SHA-256 fingerprints for `/.well-known/assetlinks.json`. None are stored in the repo. Until this is set, the file is served with an empty fingerprint list.
+Scratch domain (do not point a scratch build at the live host):
+
+| Variable | Where | What it does |
+| --- | --- | --- |
+| `E2E_RP_ID` | API env | Passkey RP ID. Defaults to the `WEB_ORIGIN` hostname. |
+| `E2E_ORIGINS` | API env | Extra WebAuthn origins, comma-separated, added to `WEB_ORIGIN`. |
+| `E2E_AASA_APPS` | API env | Apple app ids for AASA, comma-separated `TEAM.bundle`. |
+| `E2E_ANDROID_PACKAGE` | API env | Android package in assetlinks. Defaults to `app.divvy.ledger`. |
+| `ANDROID_SHA256_CERTS` | API env | Comma-separated SHA-256 cert fingerprints. Include the debug or PR-build signing cert as well as upload and Play signing certs. |
+| `EXPO_PUBLIC_API_URL` | app build env | Scratch API URL. |
+| `EXPO_PUBLIC_E2E_RP_ID` | app build env | Sets iOS `associatedDomains` to `webcredentials:<rp id>`. |
+
+EAS profile `e2e-scratch` builds a debuggable Android APK and an iOS build. Its checked-in env points at `https://e2e-scratch.invalid`, never `https://divvy.mooo.com`. Override those two public variables when building. Do not run the build from this change.
+
+Optional: `ANDROID_SHA256_CERTS` is a comma-separated list. None are stored in the repo. Until this is set, assetlinks is served with an empty fingerprint list.
 
 ## Crypto parameters
 
@@ -43,7 +57,8 @@ Optional: `ANDROID_SHA256_CERTS` is a comma-separated list of Play/upload cert S
 - Every PRF create/get uses `userVerification: 'required'`
 - PRF output → HKDF-SHA256 (`divvy e2e wrap key v1`) → wrapping key
 - Recovery code: 24 Crockford base32 characters = 120 bits
-- Argon2id: opslimit `t=2`, memlimit `m=19456` KiB, parallelism `p=1`, 32-byte output, then HKDF
+- Recovery Argon2id: opslimit `t=2`, memlimit `m=19456` KiB, parallelism `p=1`, 32-byte output, then HKDF
+- Optional passphrase Argon2id: opslimit `t=3`, memlimit `m=65536` KiB (64 MiB), parallelism `p=1`. The recovery code stays required.
 
 ## Flag off
 
@@ -89,6 +104,10 @@ Optional: `ANDROID_SHA256_CERTS` is a comma-separated list of Play/upload cert S
 - `GET /.well-known/apple-app-site-association` returns `webcredentials.apps = ["5E845TX3E6.app.divvy.ledger"]`
 - `GET /.well-known/assetlinks.json` returns package `app.divvy.ledger`
 - Other `/.well-known/*` paths stay 404
+
+## Performance targets
+
+p95 over 5 runs on a scratch server: passkey unlock after the prompt 2 s; recovery unlock 3 s on a Pixel and 5 s on the oldest supported phone; cold start with a cached key 3.0 s. These are targets, not measured in this PR.
 
 ## Rollback
 

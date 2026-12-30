@@ -10,9 +10,14 @@ function googleIosUrlScheme(env) {
 
 module.exports = ({ config }) => {
   const scheme = googleIosUrlScheme(process.env)
+  const rpId = process.env.EXPO_PUBLIC_E2E_RP_ID?.trim()
   return {
     ...config,
-    ios: { ...config.ios, usesAppleSignIn: true },
+    ios: {
+      ...config.ios,
+      usesAppleSignIn: true,
+      ...(rpId ? { associatedDomains: [`webcredentials:${rpId}`] } : {}),
+    },
     plugins: [
       ...(config.plugins ?? []),
       'expo-apple-authentication',

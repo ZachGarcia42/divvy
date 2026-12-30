@@ -27,6 +27,9 @@ import {
   wrapIdentity,
   wrappingKeyFromPrf,
   wrappingKeyFromRecovery,
+  wrappingKeyFromPassphrase,
+  PASSPHRASE_ARGON2_MEMLIMIT_KIB,
+  PASSPHRASE_ARGON2_OPSLIMIT,
   bytesToBase64Url,
   randomBytes,
 } from './index.ts'
@@ -83,6 +86,16 @@ describe('recovery code', () => {
     const blob = wrapIdentity(keys, wrappingKeyFromRecovery(code, salt))
     const opened = unwrapIdentity(blob, wrappingKeyFromRecovery(code.toLowerCase(), salt))
     expect(opened.signPublic).toEqual(keys.signPublic)
+  })
+
+  it('wraps an optional passphrase with stronger Argon2id params than the recovery code', () => {
+    expect(PASSPHRASE_ARGON2_OPSLIMIT).toBeGreaterThanOrEqual(3)
+    expect(PASSPHRASE_ARGON2_MEMLIMIT_KIB).toBeGreaterThanOrEqual(65536)
+    const salt = randomBytes(16)
+    const keys = generateIdentity()
+    const blob = wrapIdentity(keys, wrappingKeyFromPassphrase('correct horse', salt))
+    expect(unwrapIdentity(blob, wrappingKeyFromPassphrase('correct horse', salt)).boxPublic).toEqual(keys.boxPublic)
+    expect(() => wrappingKeyFromPassphrase('short', salt)).toThrow()
   })
 })
 

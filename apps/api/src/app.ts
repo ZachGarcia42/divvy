@@ -14,7 +14,7 @@ import { cleanNextPath, CodeError, normalizeEmail, Repo } from './repo.ts'
 import { E2E_MIN_CLIENT } from '@divvy/crypto'
 import { e2eEncryptionEnabled } from './e2e-flag.ts'
 import { E2eKeys } from './e2e.ts'
-import { androidAssetLinks, appleAppSiteAssociation } from './well-known.ts'
+import { androidAssetLinks, appleAppSiteAssociation, passkeyOrigins, passkeyRpId } from './well-known.ts'
 
 const COOKIE = 'divvy_session'
 
@@ -276,12 +276,12 @@ export function createApp(sql: Sql, options?: {
     : fx.quote
   const e2eOn = e2eEncryptionEnabled(process.env, options?.e2e)
   const webOrigin = (options?.webOrigin ?? process.env.WEB_ORIGIN ?? 'http://localhost:5173').trim().replace(/\/+$/, '')
-  const rpId = options?.rpId ?? new URL(webOrigin).hostname
+  const rpId = passkeyRpId(process.env, webOrigin, options?.rpId)
   const e2e = new E2eKeys({
     sql,
     now: options?.now ?? (() => new Date()),
     rpId,
-    origins: [webOrigin, webOrigin.replace('https://', 'https://'), `http://localhost:8787`, `http://localhost:5173`, `http://localhost:8081`],
+    origins: passkeyOrigins(process.env, webOrigin),
   })
   const repo = new Repo(sql, {
     now: options?.now ?? (() => new Date()),
@@ -656,6 +656,22 @@ export function createApp(sql: Sql, options?: {
     requireE2e()
     const body = await c.req.json<{ salt: string; wrappedBlob: string }>()
     return c.json(await e2e.saveRecovery(await actor(c), body.salt, body.wrappedBlob))
+  })
+  app.get('/api/e2e/passphrase', async (c) => {
+    requireE2e()
+    try {
+      return c.json(await e2e.passphraseBlob(await actor(c)))
+    } catch (error) {
+      if (error instanceof LedgerError && error.code === 'RATE_LIMITED') {
+        c.header('Retry-After', String((error as { retryAfter?: number }).retryAfter ?? 60))
+      }
+      throw error
+    }
+  })
+  app.post('/api/e2e/passphrase', async (c) => {
+    requireE2e()
+    const body = await c.req.json<{ salt: string; wrappedBlob: string }>()
+    return c.json(await e2e.savePassphrase(await actor(c), body.salt, body.wrappedBlob))
   })
   app.post('/api/e2e/identity', async (c) => {
     requireE2e()

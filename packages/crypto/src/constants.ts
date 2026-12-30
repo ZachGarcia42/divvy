@@ -19,6 +19,14 @@ export const ARGON2_MEMLIMIT_KIB = 19456
 export const ARGON2_PARALLELISM = 1
 export const ARGON2_DKLEN = 32
 
+/**
+ * Optional passphrase wrapping. Stronger than the 120-bit recovery code because a passphrase is lower entropy.
+ * opslimit t = 3, memlimit m = 65536 KiB (64 MiB), parallelism p = 1.
+ */
+export const PASSPHRASE_ARGON2_OPSLIMIT = 3
+export const PASSPHRASE_ARGON2_MEMLIMIT_KIB = 65536
+export const PASSPHRASE_HKDF_INFO = 'divvy e2e passphrase wrap v1'
+
 /** Client version that can open encrypted groups. Older apps get an update prompt. */
 export const E2E_MIN_CLIENT = '1.1.0'
 

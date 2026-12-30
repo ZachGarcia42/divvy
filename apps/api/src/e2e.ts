@@ -47,6 +47,7 @@ export class E2eKeys {
     return {
       hasIdentity: Boolean(identity),
       hasRecovery: wraps.some((row) => row.kind === 'recovery'),
+      hasPassphrase: wraps.some((row) => row.kind === 'passphrase'),
       passkeys: passkeys.map((row) => ({ credentialId: row.credential_id })),
       wraps: wraps.map((row) => ({ kind: row.kind, credentialId: row.credential_id })),
       publicKey: identity
@@ -189,6 +190,30 @@ export class E2eKeys {
     await this.deps.sql.query(`delete from e2e_key_wraps where user_id = $1 and kind = 'recovery'`, [actor.userId])
     await this.deps.sql.query(
       `insert into e2e_key_wraps (id, user_id, kind, credential_id, wrapped_blob, salt, created_at) values ($1,$2,'recovery',null,$3,$4,$5)`,
+      [crypto.randomUUID(), actor.userId, wrappedBlob, salt, now],
+    )
+    return { ok: true }
+  }
+
+  async passphraseBlob(actor: Actor) {
+    this.hitRecovery(actor.userId)
+    const row = await this.deps.sql.query<{ wrapped_blob: string; salt: string }>(
+      `select wrapped_blob, salt from e2e_key_wraps where user_id = $1 and kind = 'passphrase'`,
+      [actor.userId],
+    )
+    if (!row[0]) throw new LedgerError('NOT_FOUND', 'No passphrase wrap is stored')
+    return { wrappedBlob: row[0].wrapped_blob, salt: row[0].salt }
+  }
+
+  async savePassphrase(actor: Actor, salt: string, wrappedBlob: string) {
+    this.assertWrap(wrappedBlob)
+    if (!salt) throw new LedgerError('BAD_WRAP', 'Passphrase wrap needs a salt')
+    const identity = await this.identity(actor.userId)
+    if (!identity) throw new LedgerError('NO_IDENTITY', 'Set up encryption keys first')
+    const now = this.deps.now().toISOString()
+    await this.deps.sql.query(`delete from e2e_key_wraps where user_id = $1 and kind = 'passphrase'`, [actor.userId])
+    await this.deps.sql.query(
+      `insert into e2e_key_wraps (id, user_id, kind, credential_id, wrapped_blob, salt, created_at) values ($1,$2,'passphrase',null,$3,$4,$5)`,
       [crypto.randomUUID(), actor.userId, wrappedBlob, salt, now],
     )
     return { ok: true }

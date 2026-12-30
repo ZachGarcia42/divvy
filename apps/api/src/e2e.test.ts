@@ -129,6 +129,20 @@ describe('passkey registration, unlock, recovery', () => {
     expect(blocked.json.error.code).toBe('RATE_LIMITED')
   })
 
+  it('stores an optional passphrase wrap separately from the recovery wrap', async () => {
+    const { app } = await setup(true)
+    const { call } = await authed(app, 'alex@example.com')
+    await registerKeys(call)
+    const saved = await call('POST', '/api/e2e/passphrase', { salt: bytesToBase64(randomBytes(16)), wrappedBlob: bytesToBase64(randomBytes(80)) })
+    expect(saved.status).toBe(200)
+    const fetched = await call('GET', '/api/e2e/passphrase')
+    expect(fetched.status).toBe(200)
+    expect(fetched.json.wrappedBlob).toBeTruthy()
+    const status = await call('GET', '/api/e2e/status')
+    expect(status.json.hasPassphrase).toBe(true)
+    expect(status.json.hasRecovery).toBe(true)
+  })
+
   it('does not return another user recovery blob', async () => {
     const { app } = await setup(true)
     const alex = await authed(app, 'alex@example.com')
@@ -150,6 +164,22 @@ describe('well-known passkey association files', () => {
     expect(body[0]?.target.package_name).toBe('app.divvy.ledger')
     expect(body[0]?.target.sha256_cert_fingerprints).toEqual([])
     expect((await app.request('/.well-known/other')).status).toBe(404)
+  })
+
+  it('reads scratch RP, Apple app ids, Android package and cert list from env', async () => {
+    const { appleAppSiteAssociation, androidAssetLinks, passkeyRpId } = await import('./well-known.ts')
+    const env = {
+      E2E_RP_ID: 'scratch.example.test',
+      E2E_AASA_APPS: 'TEAMID1234.app.divvy.scratch,TEAMID1234.app.divvy.ledger',
+      E2E_ANDROID_PACKAGE: 'app.divvy.scratch',
+      ANDROID_SHA256_CERTS: 'AA:BB, CC:DD',
+    }
+    expect(passkeyRpId(env, 'https://divvy.mooo.com')).toBe('scratch.example.test')
+    expect(appleAppSiteAssociation(env).webcredentials.apps).toEqual(['TEAMID1234.app.divvy.scratch', 'TEAMID1234.app.divvy.ledger'])
+    expect(androidAssetLinks(env)[0]?.target).toMatchObject({
+      package_name: 'app.divvy.scratch',
+      sha256_cert_fingerprints: ['AA:BB', 'CC:DD'],
+    })
   })
 })
 
