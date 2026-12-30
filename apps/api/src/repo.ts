@@ -621,7 +621,7 @@ export class Repo {
     const group = await this.mustGroup(groupId)
     const encryption = await groupEncryption(this.sql, groupId)
     if (encryption?.encryption_state === 'encrypted') {
-      assertClientCanOpenEncrypted(clientVersion)
+      if (clientVersion !== undefined) assertClientCanOpenEncrypted(clientVersion)
       return this.encryptedGroupDetail(actor, group, encryption, page)
     }
     const members = this.labeledMembers(await this.memberRows(groupId))
@@ -895,10 +895,12 @@ export class Repo {
         const membership = await this.membership(groupId, participant.id)
         if (membership && !membership.removed_at) throw new LedgerError('BAD_INVITE', 'They are already in this group')
         const token = await this.insertInvite(groupId, email, actor.userId)
-        await this.sendEmail(email, `Join ${group.name} on Divvy`, `${actor.displayName} invited you to ${group.name}.\n${this.inviteUrl(token)}`)
+        const encryption = await groupEncryption(this.sql, groupId)
+        const inviteName = encryption?.encryption_state === 'encrypted' ? 'a Divvy group' : group.name
+        await this.sendEmail(email, `Join ${inviteName} on Divvy`, `${actor.displayName} invited you to ${inviteName}.\n${this.inviteUrl(token)}`)
         await this.sql.query(
           `insert into notifications (id, user_id, kind, title, body, group_id, actor_participant_id, payload) values ($1,$2,'invite',$3,$4,$5,$6,$7)`,
-          [newId(), existing.id, `Invite to ${group.name}`, `${actor.displayName} invited you`, groupId, actor.participantId, '{}'],
+          [newId(), existing.id, `Invite to ${inviteName}`, `${actor.displayName} invited you`, groupId, actor.participantId, '{}'],
         )
         return { status: 'invited' as const }
       }
@@ -961,7 +963,8 @@ export class Repo {
       : invite.accepted_at ? 'used' as const
       : new Date(invite.expires_at).getTime() < this.deps.now().getTime() ? 'expired' as const
       : 'valid' as const
-    return { groupName: group.name, inviterName: inviter?.display_name ?? null, status }
+    const encryption = await groupEncryption(this.sql, invite.group_id)
+    return { groupName: encryption?.encryption_state === 'encrypted' ? 'a Divvy group' : group.name, inviterName: inviter?.display_name ?? null, status }
   }
 
   async previewInvite(actor: Actor, token: string) {
@@ -1026,19 +1029,32 @@ export class Repo {
       await this.sql.query(`update invites set accepted_at = now() where id = $1`, [invite.id])
     }
     if (!alreadyIn) {
-      await this.activity(this.sql, invite.group_id, actor.participantId, 'member.joined', `${actor.displayName} joined`, {})
+      const encryption = await groupEncryption(this.sql, invite.group_id)
+      await this.activity(this.sql, invite.group_id, actor.participantId, 'member.joined', encryption?.encryption_state === 'encrypted' ? ENCRYPTED_ACTIVITY : `${actor.displayName} joined`, {})
+      if (encryption?.encryption_state === 'encrypted') {
+        await this.sql.query(
+          `insert into e2e_pending_wraps (group_id, user_id) values ($1,$2) on conflict do nothing`,
+          [invite.group_id, actor.userId],
+        )
+      }
     }
     return this.groupDetail(actor, invite.group_id)
   }
 
-  async removeMember(actor: Actor, groupId: string, participantId: string) {
+  async removeMember(actor: Actor, groupId: string, participantId: string, rotation?: { epoch: number; envelopes: { userId: string; sealedKey: string }[] }) {
     await this.requireMember(actor, groupId)
     const encryption = await groupEncryption(this.sql, groupId)
-    if (encryption?.encryption_state !== 'encrypted') {
+    const encrypted = encryption?.encryption_state === 'encrypted'
+    if (!encrypted) {
       const ledger = await this.loadLedger(groupId)
       const net = participantNets(ledger.expenses, ledger.settlements).get(participantId) ?? 0
       if (!canRemove(net)) {
         throw new LedgerError('OUTSTANDING', 'Settle their balance before removing them. Forgiveness is a settlement with a note.')
+      }
+    }
+    if (encrypted) {
+      if (!rotation || rotation.epoch !== Number(encryption!.encryption_epoch) + 1) {
+        throw new LedgerError('ROTATION_REQUIRED', 'Removing a member must rotate the group key to the next epoch')
       }
     }
     const accounts = await this.sql.query<{ participant_id: string }>(
@@ -1057,7 +1073,47 @@ export class Repo {
     }
     await this.sql.query(`update memberships set removed_at = now() where group_id = $1 and participant_id = $2`, [groupId, participantId])
     await this.pauseRecurrencesFor(groupId, participantId)
-    await this.activity(this.sql, groupId, actor.participantId, 'member.removed', `${target.display_name} left the group`, { participantId })
+    if (encrypted && rotation) {
+      const removedUser = target.user_id
+      if (removedUser && rotation.envelopes.some((row) => row.userId === removedUser)) {
+        throw new LedgerError('BAD_WRAP', 'The removed member must not receive the new group key')
+      }
+      await this.sql.query(`update groups set encryption_epoch = $1 where id = $2`, [rotation.epoch, groupId])
+      for (const envelope of rotation.envelopes) {
+        await this.sql.query(
+          `insert into e2e_group_envelopes (group_id, epoch, user_id, sealed_key) values ($1,$2,$3,$4)
+           on conflict (group_id, epoch, user_id) do update set sealed_key = excluded.sealed_key`,
+          [groupId, rotation.epoch, envelope.userId, envelope.sealedKey],
+        )
+      }
+      if (removedUser) {
+        await this.sql.query(`delete from e2e_pending_wraps where group_id = $1 and user_id = $2`, [groupId, removedUser])
+        await this.sql.query(`delete from e2e_group_envelopes where group_id = $1 and user_id = $2`, [groupId, removedUser])
+      }
+    }
+    await this.activity(this.sql, groupId, actor.participantId, 'member.removed', encrypted ? ENCRYPTED_ACTIVITY : `${target.display_name} left the group`, { participantId })
+  }
+
+  async shareEnvelopes(actor: Actor, groupId: string, epoch: number, envelopes: { userId: string; sealedKey: string }[]) {
+    await this.requireMember(actor, groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state !== 'encrypted') throw new LedgerError('NOT_FOUND', 'Not found')
+    assertCurrentEpoch(Number(encryption.encryption_epoch), epoch)
+    for (const envelope of envelopes) {
+      const member = await this.one<{ user_id: string }>(
+        `select p.user_id from memberships m join participants p on p.id = m.participant_id
+         where m.group_id = $1 and p.user_id = $2 and m.removed_at is null`,
+        [groupId, envelope.userId],
+      )
+      if (!member) throw new LedgerError('NOT_FOUND', 'That person is not in this group')
+      await this.sql.query(
+        `insert into e2e_group_envelopes (group_id, epoch, user_id, sealed_key) values ($1,$2,$3,$4)
+         on conflict (group_id, epoch, user_id) do update set sealed_key = excluded.sealed_key`,
+        [groupId, epoch, envelope.userId, envelope.sealedKey],
+      )
+      await this.sql.query(`delete from e2e_pending_wraps where group_id = $1 and user_id = $2`, [groupId, envelope.userId])
+    }
+    return { ok: true }
   }
 
   async setDefaults(actor: Actor, groupId: string, weights: { participantId: string; weight: number | null }[]) {

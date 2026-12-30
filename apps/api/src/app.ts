@@ -326,7 +326,7 @@ export function createApp(sql: Sql, options?: {
         : error.code === 'APPLE_CONFIRMATION_REQUIRED' ? 400
         : error.code === 'APPLE_REVOKE_FAILED' ? 502
         : error.code === 'NOT_FOUND' ? 404
-        : error.code === 'STALE' || error.code === 'STALE_EPOCH' || error.code === 'STALE_LEDGER' || error.code === 'EMAIL_IN_USE' ? 409
+        : error.code === 'STALE' || error.code === 'STALE_EPOCH' || error.code === 'STALE_LEDGER' || error.code === 'ROTATION_REQUIRED' || error.code === 'EMAIL_IN_USE' ? 409
         : error.code === 'UPDATE_REQUIRED' ? 426
         : error.code === 'RATE_LIMITED' ? 429
         : error.code === 'ARCHIVED' ? 410
@@ -715,7 +715,7 @@ export function createApp(sql: Sql, options?: {
   app.get('/api/groups/:id', async (c) => {
     const limit = Number(c.req.query('limit'))
     const page = c.req.query('records') === 'page' && Number.isInteger(limit) && limit > 0 && limit <= 200 ? { limit } : undefined
-    return c.json(await repo.groupDetail(await actor(c), c.req.param('id'), c.req.header('x-divvy-client'), page))
+    return c.json(await repo.groupDetail(await actor(c), c.req.param('id'), c.req.header('x-divvy-client') ?? '', page))
   })
   app.post('/api/groups/:id/e2e/balances', async (c) => {
     requireE2e()
@@ -748,8 +748,14 @@ export function createApp(sql: Sql, options?: {
     return c.json({ ok: true })
   })
   app.post('/api/groups/:id/members/:participantId/remove', async (c) => {
-    await repo.removeMember(await actor(c), c.req.param('id'), c.req.param('participantId'))
+    const body = await c.req.json().catch(() => ({})) as { epoch?: number; envelopes?: { userId: string; sealedKey: string }[] }
+    await repo.removeMember(await actor(c), c.req.param('id'), c.req.param('participantId'), body.epoch && body.envelopes ? { epoch: body.epoch, envelopes: body.envelopes } : undefined)
     return c.json({ ok: true })
+  })
+  app.post('/api/groups/:id/e2e/envelopes', async (c) => {
+    if (!e2eOn) throw new LedgerError('NOT_FOUND', 'Not found')
+    const body = await c.req.json<{ epoch: number; envelopes: { userId: string; sealedKey: string }[] }>()
+    return c.json(await repo.shareEnvelopes(await actor(c), c.req.param('id'), body.epoch, body.envelopes ?? []))
   })
   app.post('/api/groups/:id/categories', async (c) => c.json(await repo.createCategory(await actor(c), c.req.param('id'), await c.req.json())))
   app.patch('/api/groups/:id/categories/:categoryId', async (c) => {

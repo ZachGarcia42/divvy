@@ -368,6 +368,13 @@ create table if not exists e2e_balance_snapshots (
   updated_at timestamptz not null default now()
 );
 
+create table if not exists e2e_pending_wraps (
+  group_id text not null references groups(id) on delete cascade,
+  user_id text not null references users(id),
+  created_at timestamptz not null default now(),
+  primary key (group_id, user_id)
+);
+
 create table if not exists e2e_device_links (
   id text primary key,
   user_id text not null references users(id),
