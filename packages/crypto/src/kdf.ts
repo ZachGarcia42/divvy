@@ -41,5 +41,5 @@ export function wrappingKeyFromPassphrase(passphrase: string, salt: Uint8Array):
 }
 
 export function normalizeRecoveryCode(code: string): string {
-  return code.toUpperCase().replace(/[^A-Z0-9]/g, '')
+  return code.toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^A-Z0-9]/g, '')
 }

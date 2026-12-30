@@ -88,6 +88,14 @@ export class E2eKeys {
     if (!verified.verified || !verified.registrationInfo) throw new LedgerError('BAD_PASSKEY', 'That passkey could not be verified')
     this.assertPublicKey(body.publicKey)
     this.assertWrap(body.wrappedBlob)
+    const existingRecovery = await this.deps.sql.query(`select 1 as ok from e2e_key_wraps where user_id = $1 and kind = 'recovery'`, [actor.userId])
+    if (!body.recovery && existingRecovery.length === 0) {
+      throw new LedgerError('RECOVERY_REQUIRED', 'Save a recovery code before finishing encryption setup')
+    }
+    if (body.recovery) {
+      this.assertWrap(body.recovery.wrappedBlob)
+      if (!body.recovery.salt) throw new LedgerError('BAD_WRAP', 'Recovery wrap needs a salt')
+    }
     const credential = verified.registrationInfo.credential
     const now = this.deps.now().toISOString()
     await this.deps.sql.tx(async (sql) => {

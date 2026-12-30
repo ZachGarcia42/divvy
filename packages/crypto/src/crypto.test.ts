@@ -13,6 +13,7 @@ import {
   generateIdentity,
   generatePhotoKey,
   generateRecoveryCode,
+  normalizeRecoveryCode,
   openSeal,
   prfCreateExtensions,
   prfGetOptions,
@@ -74,6 +75,15 @@ describe('recovery code', () => {
     expect(recoveryCodeLooksValid(code)).toBe(true)
     expect(recoveryEntropyBits(code)).toBe(120)
     expect(recoveryCodeLooksValid('nope')).toBe(false)
+  })
+
+  it('maps Crockford aliases O to 0 and I or L to 1', () => {
+    expect(normalizeRecoveryCode('oIlL-01')).toBe('011101')
+    const salt = randomBytes(16)
+    const keys = generateIdentity()
+    const blob = wrapIdentity(keys, wrappingKeyFromRecovery('0123-4567-89AB-CDEF-GHJK-MNPQ', salt))
+    const opened = unwrapIdentity(blob, wrappingKeyFromRecovery('OI23-4567-89AB-CDEF-GHJK-MNPQ', salt))
+    expect(opened.signPublic).toEqual(keys.signPublic)
   })
 
   it('documents Argon2id opslimit and memlimit and unwraps with the same code', () => {

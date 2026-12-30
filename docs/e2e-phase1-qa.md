@@ -74,7 +74,7 @@ Optional: `ANDROID_SHA256_CERTS` is a comma-separated list. None are stored in t
 ### iOS 18.4+
 1. Sign in. After the name prompt, set up encryption.
 2. Approve the passkey with Face ID. Confirm `userVerification` is required.
-3. Save the recovery code. Setup must refuse to finish until the code is typed back.
+3. Save the recovery code. Setup must refuse to finish until the code is typed back. A registration that omits the recovery wrap returns `RECOVERY_REQUIRED` and leaves no passkey, identity key, or wrap row. Typing `O` for `0` or `I`/`L` for `1` still unlocks.
 4. Kill and reopen the app. Unlock with the passkey.
 5. Sign out, sign in, unlock again.
 

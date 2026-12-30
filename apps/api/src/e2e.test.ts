@@ -103,8 +103,8 @@ describe('passkey registration, unlock, recovery', () => {
     expect(dump).not.toContain(registered.recovery.replace(/-/g, ''))
   })
 
-  it('refuses setup without a recovery wrap', async () => {
-    const { app } = await setup(true)
+  it('refuses setup without a recovery wrap and stores no passkey or identity', async () => {
+    const { app, sql } = await setup(true)
     const { call } = await authed(app, 'alex@example.com')
     const options = await call('POST', '/api/e2e/passkey/register/options')
     const authenticator = new SoftwareAuthenticator()
@@ -117,6 +117,9 @@ describe('passkey registration, unlock, recovery', () => {
     })
     expect(finished.status).toBe(400)
     expect(finished.json.error.code).toBe('RECOVERY_REQUIRED')
+    expect(await sql.query('select credential_id from e2e_passkeys')).toEqual([])
+    expect(await sql.query('select user_id from e2e_identity_keys')).toEqual([])
+    expect(await sql.query('select id from e2e_key_wraps')).toEqual([])
   })
 
   it('rate-limits recovery blob fetches per user', async () => {
