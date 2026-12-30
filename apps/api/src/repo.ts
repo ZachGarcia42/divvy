@@ -420,6 +420,11 @@ export class Repo {
       for (const membership of memberships) {
         if (solo.includes(membership.group_id)) continue
         await this.rewriteDeletedActivity(sql, membership.group_id)
+        const encryption = await groupEncryption(sql, membership.group_id)
+        if (encryption?.encryption_state === 'encrypted') {
+          await sql.query(`update groups set rotation_pending = true where id = $1`, [membership.group_id])
+          await sql.query(`delete from e2e_group_envelopes where group_id = $1 and user_id = $2`, [membership.group_id, actor.userId])
+        }
       }
       for (const groupId of solo) {
         const photos = await sql.query<{ id: string }>(
@@ -691,8 +696,13 @@ export class Repo {
         nameCiphertext: encryption.name_ciphertext,
         emojiCiphertext: encryption.emoji_ciphertext,
         envelope: await envelopeFor(this.sql, group.id, actor.userId, Number(encryption.encryption_epoch)),
+        rotationPending: Boolean((await this.one<{ rotation_pending: boolean }>(`select rotation_pending from groups where id = $1`, [group.id]))?.rotation_pending),
+        envelopes: await this.sql.query<{ epoch: number; sealed_key: string }>(
+          `select epoch, sealed_key from e2e_group_envelopes where group_id = $1 and user_id = $2 order by epoch`,
+          [group.id, actor.userId],
+        ).then((rows) => rows.map((row) => ({ epoch: Number(row.epoch), sealedKey: row.sealed_key }))),
       },
-      members: members.map(publicMember),
+      members: members.map((member) => ({ ...publicMember(member), userId: member.removed_at ? null : member.user_id })),
       yourParticipantId: actor.participantId,
       nets: [],
       payments: [],
@@ -776,6 +786,8 @@ export class Repo {
   private async encryptedWrite(groupId: string, epoch: unknown) {
     const encryption = await groupEncryption(this.sql, groupId)
     if (encryption?.encryption_state !== 'encrypted') return null
+    const pending = await this.one<{ rotation_pending: boolean }>(`select rotation_pending from groups where id = $1`, [groupId])
+    if (pending?.rotation_pending) throw new LedgerError('ROTATION_REQUIRED', 'This group key must be rotated before the next change')
     assertCurrentEpoch(Number(encryption.encryption_epoch), epoch)
     return encryption
   }
@@ -1094,12 +1106,33 @@ export class Repo {
     await this.activity(this.sql, groupId, actor.participantId, 'member.removed', encrypted ? ENCRYPTED_ACTIVITY : `${target.display_name} left the group`, { participantId })
   }
 
-  async shareEnvelopes(actor: Actor, groupId: string, epoch: number, envelopes: { userId: string; sealedKey: string }[]) {
+  async rotateGroup(actor: Actor, groupId: string, epoch: number, envelopes: { userId: string; sealedKey: string }[]) {
     await this.requireMember(actor, groupId)
     const encryption = await groupEncryption(this.sql, groupId)
     if (encryption?.encryption_state !== 'encrypted') throw new LedgerError('NOT_FOUND', 'Not found')
-    assertCurrentEpoch(Number(encryption.encryption_epoch), epoch)
+    const pending = await this.one<{ rotation_pending: boolean }>(`select rotation_pending from groups where id = $1`, [groupId])
+    if (!pending?.rotation_pending) throw new LedgerError('BAD_WRAP', 'This group does not need a rotation')
+    if (epoch !== Number(encryption.encryption_epoch) + 1) throw new LedgerError('STALE_EPOCH', 'Rotate to the next epoch')
+    await this.sql.query(`update groups set encryption_epoch = $1, rotation_pending = false where id = $2`, [epoch, groupId])
     for (const envelope of envelopes) {
+      await this.sql.query(
+        `insert into e2e_group_envelopes (group_id, epoch, user_id, sealed_key) values ($1,$2,$3,$4)
+         on conflict (group_id, epoch, user_id) do update set sealed_key = excluded.sealed_key`,
+        [groupId, epoch, envelope.userId, envelope.sealedKey],
+      )
+    }
+    return { ok: true, epoch }
+  }
+
+  async shareEnvelopes(actor: Actor, groupId: string, epoch: number, envelopes: { userId: string; sealedKey: string; epoch?: number }[]) {
+    await this.requireMember(actor, groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state !== 'encrypted') throw new LedgerError('NOT_FOUND', 'Not found')
+    for (const envelope of envelopes) {
+      const envelopeEpoch = envelope.epoch ?? epoch
+      if (!Number.isInteger(envelopeEpoch) || envelopeEpoch < 1 || envelopeEpoch > Number(encryption.encryption_epoch)) {
+        throw new LedgerError('STALE_EPOCH', 'Envelope epoch is outside this group history')
+      }
       const member = await this.one<{ user_id: string }>(
         `select p.user_id from memberships m join participants p on p.id = m.participant_id
          where m.group_id = $1 and p.user_id = $2 and m.removed_at is null`,
@@ -1109,7 +1142,7 @@ export class Repo {
       await this.sql.query(
         `insert into e2e_group_envelopes (group_id, epoch, user_id, sealed_key) values ($1,$2,$3,$4)
          on conflict (group_id, epoch, user_id) do update set sealed_key = excluded.sealed_key`,
-        [groupId, epoch, envelope.userId, envelope.sealedKey],
+        [groupId, envelopeEpoch, envelope.userId, envelope.sealedKey],
       )
       await this.sql.query(`delete from e2e_pending_wraps where group_id = $1 and user_id = $2`, [groupId, envelope.userId])
     }

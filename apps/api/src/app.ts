@@ -752,6 +752,11 @@ export function createApp(sql: Sql, options?: {
     await repo.removeMember(await actor(c), c.req.param('id'), c.req.param('participantId'), body.epoch && body.envelopes ? { epoch: body.epoch, envelopes: body.envelopes } : undefined)
     return c.json({ ok: true })
   })
+  app.post('/api/groups/:id/e2e/rotate', async (c) => {
+    if (!e2eOn) throw new LedgerError('NOT_FOUND', 'Not found')
+    const body = await c.req.json<{ epoch: number; envelopes: { userId: string; sealedKey: string }[] }>()
+    return c.json(await repo.rotateGroup(await actor(c), c.req.param('id'), body.epoch, body.envelopes ?? []))
+  })
   app.post('/api/groups/:id/e2e/envelopes', async (c) => {
     if (!e2eOn) throw new LedgerError('NOT_FOUND', 'Not found')
     const body = await c.req.json<{ epoch: number; envelopes: { userId: string; sealedKey: string }[] }>()

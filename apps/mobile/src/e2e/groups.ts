@@ -46,6 +46,27 @@ export function openGroupEnvelope(identity: IdentityKeyPair, envelope: string) {
   return openSeal(identity.boxSecret, base64ToBytes(envelope))
 }
 
+export async function rotateIfPending(
+  detail: { group: { id: string; encryptionEpoch?: number; rotationPending?: boolean }; members: { id: string }[] },
+  identity: IdentityKeyPair,
+  call: (method: string, path: string, body?: unknown) => Promise<{ status?: number } | unknown>,
+  lookup: (userIds: string[]) => Promise<{ userId: string; boxPublic: string }[]>,
+  memberUserIds: { participantId: string; userId: string }[],
+) {
+  if (!detail.group.rotationPending) return false
+  const envelopes = (detail.group as { envelopes?: { epoch: number; sealedKey: string }[] }).envelopes ?? []
+  const current = envelopes.find((row) => row.epoch === (detail.group.encryptionEpoch ?? 1))
+  if (!current) throw new Error('This device cannot rotate the group key')
+  const nextKey = generateGroupKey()
+  rememberGroupKey(detail.group.id, nextKey)
+  const keys = await lookup(memberUserIds.map((row) => row.userId))
+  await call('POST', `/api/groups/${detail.group.id}/e2e/rotate`, {
+    epoch: (detail.group.encryptionEpoch ?? 1) + 1,
+    envelopes: keys.map((row) => ({ userId: row.userId, sealedKey: bytesToBase64(sealTo(base64ToBytes(row.boxPublic), nextKey)) })),
+  })
+  return true
+}
+
 type EncryptedDetail = GroupDetail & {
   records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]
   recordStamp?: string

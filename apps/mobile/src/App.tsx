@@ -702,6 +702,14 @@ async function openEncryptedOrPlain(token: string, groupId: string): Promise<Gro
   const page = await call<GroupDetail & { records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]; recordStamp?: string; recordsComplete?: boolean; balanceSnapshot?: { epoch: number; stamp: string; ciphertext: string; signature: string; signerId: string; signPublic: string } | null; group: GroupDetail['group'] & { encryptionState?: string; encryptionEpoch?: number } }>(token, identity ? `/api/groups/${groupId}?records=page&limit=50` : `/api/groups/${groupId}`)
   if (encryptedGroupNeedsUpdate(page.group)) throw new Error(UPDATE_PROMPT)
   if (!identity || page.group.encryptionState !== 'encrypted') return page
+  if ((page.group as { rotationPending?: boolean }).rotationPending) {
+    const { rotateIfPending } = await import('./e2e/groups')
+    await rotateIfPending(page as never, identity, (method, path, body) => call(token, path, { method, body: body === undefined ? undefined : JSON.stringify(body) }), async (userIds) => {
+      const found = await call<{ keys: { userId: string; boxPublic: string }[] }>(token, '/api/e2e/directory', { method: 'POST', body: JSON.stringify({ userIds }) })
+      return found.keys
+    }, ((page.members ?? []) as { userId?: string | null; removed?: boolean }[]).filter((member) => member.userId && !member.removed).map((member) => ({ participantId: '', userId: member.userId! })))
+    return openEncryptedOrPlain(token, groupId)
+  }
   const networkMs = Math.round(performance.now() - started)
   const decryptAt = performance.now()
   const opened = decryptGroupDetail(page as never, identity)

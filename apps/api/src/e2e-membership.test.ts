@@ -111,12 +111,58 @@ describe('encrypted membership', () => {
     expect((await sam.call('POST', `/api/invites/${link2.json.token}/accept`)).status).toBe(200)
     await alex.call('POST', `/api/groups/${groupId}/e2e/envelopes`, {
       epoch: 2,
-      envelopes: [{ userId: sam.userId, sealedKey: bytesToBase64(sealTo(samKeys.boxPublic, nextKey)) }],
+      envelopes: [
+        { userId: sam.userId, epoch: 1, sealedKey: bytesToBase64(sealTo(samKeys.boxPublic, groupKey)) },
+        { userId: sam.userId, epoch: 2, sealedKey: bytesToBase64(sealTo(samKeys.boxPublic, nextKey)) },
+      ],
     })
-    const old = await sql.query(`select epoch from e2e_group_envelopes where group_id = $1 and user_id = $2 and epoch = 1`, [groupId, sam.userId])
-    expect(old).toEqual([])
+    const history = await sql.query<{ epoch: number }>(`select epoch from e2e_group_envelopes where group_id = $1 and user_id = $2 order by epoch`, [groupId, sam.userId])
+    expect(history.map((row) => Number(row.epoch))).toEqual([1, 2])
     const current = await sam.call('GET', `/api/groups/${groupId}`)
     expect(current.json.group.encryptionEpoch).toBe(2)
+    expect(current.json.group.envelopes.map((row: { epoch: number }) => row.epoch)).toEqual([1, 2])
+  })
+
+  it('marks encrypted groups rotation_pending after account deletion and lets a remaining member rotate', async () => {
+    const { sql, app } = await setup()
+    const alex = await user(app, 'alex@example.com')
+    const sam = await user(app, 'sam@example.com')
+    const alexKeys = await setupKeys(alex.call)
+    const samKeys = await setupKeys(sam.call)
+    const groupKey = generateGroupKey()
+    const created = await alex.call('POST', '/api/groups', {
+      name: 'Cabin',
+      currency: 'USD',
+      timezone: 'UTC',
+      encrypted: {
+        nameCiphertext: bytesToBase64(encryptRecord(groupKey, 'group', { name: 'Cabin' }, recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch: 1, version: 1 }))),
+        envelope: bytesToBase64(sealTo(alexKeys.boxPublic, groupKey)),
+        epoch: 1,
+      },
+    })
+    const groupId = created.json.group.id as string
+    const link = await alex.call('POST', `/api/groups/${groupId}/invite-link`)
+    await sam.call('POST', `/api/invites/${link.json.token}/accept`)
+    await alex.call('POST', `/api/groups/${groupId}/e2e/envelopes`, {
+      epoch: 1,
+      envelopes: [{ userId: sam.userId, sealedKey: bytesToBase64(sealTo(samKeys.boxPublic, groupKey)) }],
+    })
+    expect((await sam.call('POST', '/api/me/delete', {})).status).toBe(200)
+    const pending = await sql.query<{ rotation_pending: boolean }>(`select rotation_pending from groups where id = $1`, [groupId])
+    expect(pending[0]?.rotation_pending).toBe(true)
+    const blocked = await alex.call('POST', `/api/groups/${groupId}/expenses`, { epoch: 1, ciphertext: bytesToBase64(randomBytes(48)) })
+    expect(blocked.status).toBe(409)
+    expect(blocked.json.error.code).toBe('ROTATION_REQUIRED')
+    const opened = await alex.call('GET', `/api/groups/${groupId}`)
+    expect(opened.json.group.rotationPending).toBe(true)
+    const nextKey = generateGroupKey()
+    const rotated = await alex.call('POST', `/api/groups/${groupId}/e2e/rotate`, {
+      epoch: 2,
+      envelopes: [{ userId: alex.userId, sealedKey: bytesToBase64(sealTo(alexKeys.boxPublic, nextKey)) }],
+    })
+    expect(rotated.status).toBe(200)
+    const cleared = await sql.query<{ rotation_pending: boolean; encryption_epoch: number }>(`select rotation_pending, encryption_epoch from groups where id = $1`, [groupId])
+    expect(cleared[0]).toMatchObject({ rotation_pending: false, encryption_epoch: 2 })
   })
 
   it('still removes a member from a plaintext group without a rotation payload', async () => {

@@ -2,7 +2,7 @@
 
 ## What this PR covers
 
-Design phase 3. Adding someone to an encrypted group leaves them waiting until a member seals the current group key to them. Removing a member requires the remover's client to create the next epoch and seal it only to remaining members. Re-added members receive only the current epoch.
+Design phase 3. Adding someone to an encrypted group leaves them waiting until a member seals the group keys to them. Removing a member requires the remover's client to create the next epoch and seal it only to remaining members. Re-added members receive every epoch, including keys from while they were out, so their balances match everyone else's. Account deletion marks affected encrypted groups `rotation_pending` until a remaining member rotates.
 
 ## Branch and flag
 
@@ -34,7 +34,8 @@ Remove a named person from a plaintext group. No rotation body is required. Invi
 4. Remove them without a rotation payload: 409 `ROTATION_REQUIRED`.
 5. Remove them with epoch = current + 1 and envelopes only for remaining members.
 6. A write with the old epoch returns 409 `STALE_EPOCH`.
-7. Re-add them and share only the new epoch. They must not receive an epoch-1 envelope.
+7. Re-add them and seal every epoch to them, including epoch 1 and the epoch created while they were out. Their envelope list must include each epoch.
+8. Delete a member's account. The group becomes `rotation_pending`. A write returns 409 `ROTATION_REQUIRED`. The remaining member opens the group and posts `/api/groups/:id/e2e/rotate` for the next epoch. The flag clears.
 
 Repeat the join and unlock path on iOS, Android and web.
 
