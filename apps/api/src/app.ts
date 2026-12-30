@@ -290,8 +290,9 @@ export function createApp(sql: Sql, options?: {
     rateFor: async (from, to, date) => (await quote(from, to, date)).rate,
     quote,
     webOrigin,
-    photos: options?.photoStore ?? createPhotoStore(options?.photoDir ?? defaultPhotoDir()),
-  })
+      photos: options?.photoStore ?? createPhotoStore(options?.photoDir ?? defaultPhotoDir()),
+      e2e: e2eOn,
+    })
   const app = new Hono()
   app.use('*', async (c, next) => {
     await next()
@@ -304,7 +305,7 @@ export function createApp(sql: Sql, options?: {
   app.use('*', cors({
     origin: (process.env.CORS_ORIGIN ?? 'http://localhost:5173,http://localhost:8081').split(','),
     credentials: true,
-    allowHeaders: ['content-type', 'authorization', 'x-admin-token', 'x-divvy-platform'],
+    allowHeaders: ['content-type', 'authorization', 'x-admin-token', 'x-divvy-platform', 'x-divvy-client'],
   }))
   app.onError((error, c) => {
     if (error instanceof CodeError) {
@@ -323,7 +324,8 @@ export function createApp(sql: Sql, options?: {
         : error.code === 'APPLE_CONFIRMATION_REQUIRED' ? 400
         : error.code === 'APPLE_REVOKE_FAILED' ? 502
         : error.code === 'NOT_FOUND' ? 404
-        : error.code === 'STALE' || error.code === 'EMAIL_IN_USE' ? 409
+        : error.code === 'STALE' || error.code === 'STALE_EPOCH' || error.code === 'EMAIL_IN_USE' ? 409
+        : error.code === 'UPDATE_REQUIRED' ? 426
         : error.code === 'RATE_LIMITED' ? 429
         : error.code === 'ARCHIVED' ? 410
         : error.code === 'PHOTO_TOO_LARGE' ? 413
@@ -706,9 +708,9 @@ export function createApp(sql: Sql, options?: {
   app.get('/api/home', async (c) => c.json(await repo.home(await actor(c))))
   app.post('/api/groups', async (c) => {
     const body = await c.req.json()
-    return c.json(await repo.createGroup(await actor(c), { ...body, currency: body.currency === undefined ? 'USD' : body.currency }))
+    return c.json(await repo.createGroup(await actor(c), { ...body, currency: body.currency === undefined ? 'USD' : body.currency, clientVersion: c.req.header('x-divvy-client') }))
   })
-  app.get('/api/groups/:id', async (c) => c.json(await repo.groupDetail(await actor(c), c.req.param('id'))))
+  app.get('/api/groups/:id', async (c) => c.json(await repo.groupDetail(await actor(c), c.req.param('id'), c.req.header('x-divvy-client'))))
   app.patch('/api/groups/:id', async (c) => {
     const body = await c.req.json()
     return c.json(await repo.updateGroup(await actor(c), c.req.param('id'), body))
@@ -826,7 +828,7 @@ export function createApp(sql: Sql, options?: {
   app.post('/api/groups/:id/comments', async (c) => {
     const body = await readBody(c)
     if (!body) throw new LedgerError('BAD_COMMENT', 'Send a JSON object')
-    return c.json(await repo.addComment(await actor(c), c.req.param('id'), body.targetType, body.targetId, body.body))
+    return c.json(await repo.addComment(await actor(c), c.req.param('id'), body.targetType, body.targetId, body.body, { epoch: typeof body.epoch === 'number' ? body.epoch : undefined, ciphertext: typeof body.ciphertext === 'string' ? body.ciphertext : undefined }))
   })
   app.delete('/api/groups/:id/comments/:commentId', async (c) => {
     await repo.deleteComment(await actor(c), c.req.param('id'), c.req.param('commentId'))

@@ -50,6 +50,8 @@ import { createCooldowns, emailError, LAST_EMAIL_KEY, monotonicNow, normalizeEma
 import { parseE2eConfig, type E2eConfig } from './flows/e2e'
 import { EncryptionSetup, EncryptionUnlock, PasskeyManager } from './Encryption'
 import { cachedIdentity } from './e2e/session'
+import { createEncryptedGroupPayload, decryptGroupDetail, encryptExpensePayload, newRecordId } from './e2e/groups'
+import { encryptedGroupNeedsUpdate, UPDATE_PROMPT } from './flows/e2e'
 
 // expo-secure-store has no web implementation; the web build keeps the session in localStorage.
 const webStorage = (globalThis as unknown as { localStorage?: { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void } }).localStorage
@@ -860,7 +862,12 @@ function Ledger({
     let cancelled = false
     setDetail((current) => (current?.group.id === groupId ? current : null))
     call<GroupDetail>(token, `/api/groups/${groupId}`)
-      .then((next) => { if (!cancelled) setDetail(next) })
+      .then((next) => {
+        if (cancelled) return
+        if (encryptedGroupNeedsUpdate(next.group as { encryptionState?: string })) { setError(UPDATE_PROMPT); return }
+        const identity = cachedIdentity()
+        setDetail(identity && (next.group as { encryptionState?: string }).encryptionState === 'encrypted' ? decryptGroupDetail(next as never, identity) : next)
+      })
       .catch((reason: Error) => { if (!cancelled) setError(reason.message) })
     return () => { cancelled = true }
   }, [token, groupId, detailTick])
@@ -1221,7 +1228,18 @@ function Ledger({
         throw reason
       }
     } else {
-      createdId = (await call<{ id?: string }>(token, `/api/groups/${detail.group.id}/expenses`, { method: 'POST', body: JSON.stringify(payload) })).id ?? null
+      const encrypted = (detail.group as { encryptionState?: string; encryptionEpoch?: number }).encryptionState === 'encrypted'
+      const recordId = encrypted ? newRecordId() : undefined
+      const body = encrypted
+        ? encryptExpensePayload(detail.group.id, (detail.group as { encryptionEpoch?: number }).encryptionEpoch ?? 1, recordId!, {
+          ...payload,
+          date: value.date,
+          settlementMinor: value.minor,
+          payers: [{ participantId: value.payerId, name: '', minor: value.minor }],
+          shares: [],
+        })
+        : payload
+      createdId = (await call<{ id?: string }>(token, `/api/groups/${detail.group.id}/expenses`, { method: 'POST', body: JSON.stringify(body) })).id ?? recordId ?? null
     }
     // The expense is saved; now its receipt. A photo problem never loses the expense.
     let photoProblem: unknown = null
@@ -1381,11 +1399,13 @@ function Ledger({
     setCreateBusy(true)
     setCreateError(null)
     try {
-      const made = await call<GroupDetail>(token, '/api/groups', { method: 'POST', body: JSON.stringify({ name, currency, emoji, timezone: deviceZone() }) })
+      const identity = cachedIdentity()
+      const encrypted = identity ? createEncryptedGroupPayload(identity, name, emoji) : null
+      const made = await call<GroupDetail>(token, '/api/groups', { method: 'POST', body: JSON.stringify({ name, currency, emoji, timezone: deviceZone(), ...(encrypted ? encrypted.body : {}) }) })
       setCreating(null)
       booted.current = true
       setGroupId(made.group.id)
-      setDetail(made)
+      setDetail(identity && encrypted ? decryptGroupDetail(made as never, identity) : made)
       setScreen('group')
       setHome(await call<Home>(token, '/api/home'))
     } catch (reason) {

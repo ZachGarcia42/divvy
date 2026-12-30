@@ -1,0 +1,59 @@
+# QA: Phase 2 — encrypted new groups
+
+## What this PR covers
+
+Design phase 2. New groups created by a 1.1.0 client are encrypted when the flag is on. Expenses, comments, photos, activity and notifications store ciphertext or generic text. Balances and settle-up suggestions are computed on the device with `@divvy/domain`.
+
+## Branch and flag
+
+| Item | Value |
+| --- | --- |
+| Design phase | 2 |
+| Branch | `cursor/e2e-phase2-encrypted-groups-eccc` |
+| Base | Phase 1 branch, ultimately `vc15` plus `supportsTablet: false` |
+| Feature flag | `E2E_ENCRYPTION` |
+| Where set | Server environment variable |
+| Default | Off |
+| Production | Always off when `NODE_ENV=production` |
+| Scope | Global. Not per user or per group. When on, new groups from client `1.1.0` are encrypted. |
+
+## How to enable locally
+
+```bash
+E2E_ENCRYPTION=1 npm run dev
+```
+
+Leave `NODE_ENV` unset.
+
+## Flag off
+
+1. Create a group, add an expense, attach a JPEG receipt.
+2. Confirm the group name and expense description are readable in the API response.
+3. Confirm `/api/config.e2e` is false.
+
+## Flag on
+
+### iOS, Android, web
+1. Finish phase 1 setup and unlock.
+2. Create a group. The server row name is `Encrypted group`. The app shows the real name after decrypting.
+3. Add an expense. Confirm balances and settle-up suggestions appear after the client decrypts.
+4. Attach a receipt. The stored file must not start with JPEG/PNG/WebP magic bytes.
+5. Add a comment through the API. The `comments.body` column stays empty.
+6. Open the group from an old client (`x-divvy-client: 1.0.0` or no header). Expect 426 `UPDATE_REQUIRED` and the message to update Divvy.
+
+## Leak checks
+
+Search the database, photo folder, activity, notifications and API error bodies for a unique expense description and amount. They must not appear for an encrypted group.
+
+A write with an epoch older than the group's current epoch returns 409 `STALE_EPOCH`.
+
+## Rollback
+
+Turn the flag off. Existing plaintext groups keep working. Encrypted groups already created stay encrypted in storage; with the flag off, old clients are not asked to open them through the new gate only when the server still sees `encryption_state = encrypted`. Do not delete ciphertext or plaintext.
+
+## Still open
+
+- Membership add/remove and key rotation
+- Migration of existing groups
+- Recurring expenses, CSV from the device, notification rewrite
+- Real-device QA

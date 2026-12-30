@@ -58,6 +58,20 @@ import {
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Sql } from './db.ts'
 import { checkPhoto, newPhotoId, type PhotoStore } from './photos.ts'
+import {
+  ENCRYPTED_ACTIVITY,
+  ENCRYPTED_GROUP_NAME,
+  ENCRYPTED_NOTICE_BODY,
+  ENCRYPTED_NOTICE_TITLE,
+  assertClientCanOpenEncrypted,
+  assertCurrentEpoch,
+  envelopeFor,
+  groupEncryption,
+  listRecords,
+  markGroupEncrypted,
+  putRecord,
+  type EncryptedCreate,
+} from './e2e-groups.ts'
 
 type FeedRow = { id: string; group_id: string; actor_participant_id: string | null; actor_name: string | null; kind: string; summary: string; payload: string; at: string }
 type Actor = { userId: string; email: string; participantId: string; displayName: string; homeCurrency: string }
@@ -81,6 +95,8 @@ type ExpenseInput = {
   tipMinor?: number
   discountMinor?: number
   version?: number
+  epoch?: number
+  ciphertext?: string
 }
 
 /**
@@ -132,6 +148,7 @@ export class Repo {
       webOrigin: string
       /** Where receipt photo files live. Left out, photos are refused (503) so a bare Repo never touches the disk. */
       photos?: PhotoStore
+      e2e?: boolean
     },
   ) {}
 
@@ -567,9 +584,10 @@ export class Repo {
     }
   }
 
-  async createGroup(actor: Actor, input: { name: string; currency: string; timezone: string; emoji?: string | null }) {
-    const name = cleanName(input.name)
-    const emoji = cleanEmoji(input.emoji) ?? null
+  async createGroup(actor: Actor, input: { name: string; currency: string; timezone: string; emoji?: string | null; encrypted?: EncryptedCreate; clientVersion?: string }) {
+    if (this.deps.e2e && input.encrypted) assertClientCanOpenEncrypted(input.clientVersion)
+    const name = input.encrypted ? ENCRYPTED_GROUP_NAME : cleanName(input.name)
+    const emoji = input.encrypted ? null : cleanEmoji(input.emoji) ?? null
     if (typeof input.currency !== 'string') throw new LedgerError('BAD_CURRENCY', 'Choose a currency')
     const currency = input.currency.toUpperCase()
     exponentOf(currency)
@@ -584,13 +602,24 @@ export class Repo {
       `insert into memberships (group_id, participant_id, default_weight) values ($1,$2,1)`,
       [id, actor.participantId],
     )
-    await this.activity(this.sql, id, actor.participantId, 'group.created', `${actor.displayName} created the group`, {})
-    return this.groupDetail(actor, id)
+    if (input.encrypted) {
+      if (!this.deps.e2e) throw new LedgerError('NOT_FOUND', 'Not found')
+      await markGroupEncrypted(this.sql, id, input.encrypted, actor.userId, this.deps.now().toISOString())
+      await this.activity(this.sql, id, actor.participantId, 'group.created', ENCRYPTED_ACTIVITY, {})
+    } else {
+      await this.activity(this.sql, id, actor.participantId, 'group.created', `${actor.displayName} created the group`, {})
+    }
+    return this.groupDetail(actor, id, input.clientVersion)
   }
 
-  async groupDetail(actor: Actor, groupId: string) {
+  async groupDetail(actor: Actor, groupId: string, clientVersion?: string) {
     await this.requireMember(actor, groupId)
     const group = await this.mustGroup(groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state === 'encrypted') {
+      assertClientCanOpenEncrypted(clientVersion)
+      return this.encryptedGroupDetail(actor, group, encryption)
+    }
     const members = this.labeledMembers(await this.memberRows(groupId))
     const ledger = await this.loadLedger(groupId)
     const nets = participantNets(ledger.expenses, ledger.settlements)
@@ -630,6 +659,46 @@ export class Repo {
       })),
       currency: group.settlement_currency,
     }
+  }
+
+  private async encryptedGroupDetail(actor: Actor, group: GroupRow, encryption: { encryption_epoch: number; name_ciphertext: string | null; emoji_ciphertext: string | null }) {
+    const members = this.labeledMembers(await this.memberRows(group.id))
+    const records = await listRecords(this.sql, group.id)
+    return {
+      group: {
+        ...publicGroup(group),
+        name: ENCRYPTED_GROUP_NAME,
+        emoji: null,
+        encryptionState: 'encrypted',
+        encryptionEpoch: Number(encryption.encryption_epoch),
+        nameCiphertext: encryption.name_ciphertext,
+        emojiCiphertext: encryption.emoji_ciphertext,
+        envelope: await envelopeFor(this.sql, group.id, actor.userId, Number(encryption.encryption_epoch)),
+      },
+      members: members.map(publicMember),
+      yourParticipantId: actor.participantId,
+      nets: [],
+      payments: [],
+      expenses: [],
+      settlements: [],
+      categories: [],
+      recurrences: [],
+      records: records.map((row) => ({
+        id: row.record_id,
+        type: row.record_type,
+        epoch: Number(row.epoch),
+        version: Number(row.version),
+        ciphertext: row.ciphertext,
+      })),
+      currency: group.settlement_currency,
+    }
+  }
+
+  private async encryptedWrite(groupId: string, epoch: unknown) {
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state !== 'encrypted') return null
+    assertCurrentEpoch(Number(encryption.encryption_epoch), epoch)
+    return encryption
   }
 
   async updateGroup(actor: Actor, groupId: string, patch: {
@@ -925,6 +994,24 @@ export class Repo {
   }
 
   async createExpense(actor: Actor, groupId: string, input: ExpenseInput) {
+    const encrypted = await this.encryptedWrite(groupId, input.epoch)
+    if (encrypted) {
+      await this.requireMember(actor, groupId)
+      const id = typeof (input as { id?: string }).id === 'string' && /^[0-9a-f-]{36}$/i.test((input as { id?: string }).id!) ? (input as { id: string }).id : newId()
+      const ciphertext = input.ciphertext
+      if (typeof ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted expenses must be sent as ciphertext')
+      await this.sql.tx(async (sql) => {
+        await sql.query(
+          `insert into expenses (id, group_id, expense_date, description, category_id, kind, original_currency, original_minor, settlement_minor, version)
+           values ($1,$2,$3,'', $4, 'expense', $5, 0, 0, 1)`,
+          [id, groupId, '1970-01-01', 'cat_general', 'USD'],
+        )
+        await putRecord(sql, groupId, id, 'expense', Number(encrypted.encryption_epoch), 1, ciphertext, this.deps.now().toISOString())
+        await this.activity(sql, groupId, actor.participantId, 'expense.created', ENCRYPTED_ACTIVITY, { expenseId: id })
+      })
+      await this.notifyGroup(groupId, actor.participantId, ENCRYPTED_NOTICE_TITLE, ENCRYPTED_NOTICE_BODY)
+      return { id }
+    }
     const prepared = await this.prepareExpense(actor, groupId, input, null)
     const id = newId()
     await this.sql.tx(async (sql) => {
@@ -1071,7 +1158,21 @@ export class Repo {
     await this.activity(this.sql, destinationGroupId, actor.participantId, 'expense.moved', `${actor.displayName} moved ${expenseLabel(expense.description)} in`, { ...moved, direction: 'in', otherGroupId: groupId })
   }
 
-  async createSettlement(actor: Actor, groupId: string, input: { fromId: string; toId: string; minor: number; date?: string; note?: string }) {
+  async createSettlement(actor: Actor, groupId: string, input: { fromId: string; toId: string; minor: number; date?: string; note?: string; epoch?: number; ciphertext?: string }) {
+    const encrypted = await this.encryptedWrite(groupId, input.epoch)
+    if (encrypted) {
+      await this.requireMember(actor, groupId)
+      if (typeof input.ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted settlements must be sent as ciphertext')
+      const id = newId()
+      await this.sql.query(
+        `insert into settlements (id, group_id, settlement_date, from_participant_id, to_participant_id, minor, note) values ($1,$2,'1970-01-01',$3,$4,0,'')`,
+        [id, groupId, actor.participantId, actor.participantId],
+      )
+      await putRecord(this.sql, groupId, id, 'settlement', Number(encrypted.encryption_epoch), 1, input.ciphertext, this.deps.now().toISOString())
+      await this.activity(this.sql, groupId, actor.participantId, 'settlement.created', ENCRYPTED_ACTIVITY, { settlementId: id })
+      await this.notifyGroup(groupId, actor.participantId, ENCRYPTED_NOTICE_TITLE, ENCRYPTED_NOTICE_BODY)
+      return { id }
+    }
     const { group } = await this.requireMember(actor, groupId)
     const today = calendarDateInTimeZone(group.timezone, this.deps.now())
     const date = input.date ?? today
@@ -1270,13 +1371,14 @@ export class Repo {
   async search(actor: Actor, query: string) {
     const q = query.trim()
     if (!q) return []
+    // Encrypted groups are excluded below by requiring plaintext state.
     const like = `%${q.replace(/[%_]/g, '')}%`
     const expenses = await this.sql.query(
       `select e.id, e.group_id, g.name as group_name, e.description, e.expense_date, e.settlement_minor, g.settlement_currency
        from expenses e
        join groups g on g.id = e.group_id
        join memberships m on m.group_id = e.group_id and m.participant_id = $1 and m.removed_at is null
-       where e.deleted_at is null and (
+       where e.deleted_at is null and coalesce(g.encryption_state, 'plaintext') = 'plaintext' and (
          e.description ilike $2
          or exists (select 1 from categories c where c.id = e.category_id and c.label ilike $2)
          or exists (
@@ -1321,7 +1423,19 @@ export class Repo {
     }))
   }
 
-  async addComment(actor: Actor, groupId: string, targetType: unknown, targetId: unknown, body: unknown) {
+  async addComment(actor: Actor, groupId: string, targetType: unknown, targetId: unknown, body: unknown, extra?: { epoch?: number; ciphertext?: string }) {
+    const encrypted = await this.encryptedWrite(groupId, extra?.epoch)
+    if (encrypted) {
+      await this.requireMember(actor, groupId)
+      if (typeof extra?.ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted comments must be sent as ciphertext')
+      const id = newId()
+      await this.sql.query(
+        `insert into comments (id, group_id, target_type, target_id, author_participant_id, body) values ($1,$2,$3,$4,$5,'')`,
+        [id, groupId, typeof targetType === 'string' ? targetType : 'expense', typeof targetId === 'string' ? targetId : id, actor.participantId],
+      )
+      await putRecord(this.sql, groupId, id, 'comment', Number(encrypted.encryption_epoch), 1, extra.ciphertext, this.deps.now().toISOString())
+      return { id }
+    }
     await this.requireMember(actor, groupId)
     if (typeof targetType !== 'string' || !(COMMENT_TARGETS as readonly string[]).includes(targetType)) {
       throw new LedgerError('BAD_COMMENT', `targetType must be one of: ${COMMENT_TARGETS.join(', ')}`)
@@ -1651,6 +1765,10 @@ export class Repo {
 
   async exportGroup(actor: Actor, groupId: string) {
     await this.requireMember(actor, groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state === 'encrypted') {
+      throw new LedgerError('ENCRYPTED', 'Export this encrypted group from the app after unlocking it')
+    }
     const group = await this.mustGroup(groupId)
     const ledger = await this.loadLedger(groupId)
     const header = ['type', 'date', 'description', 'category', 'original_minor', 'original_currency', 'rate', 'settlement_minor', 'settlement_currency', 'people']
@@ -1722,7 +1840,10 @@ export class Repo {
     await this.requireMember(actor, groupId)
     const current = await this.mustExpense(groupId, expenseId)
     if (current.deleted_at) throw new LedgerError('NOT_FOUND', 'Expense not found')
-    const contentType = checkPhoto(bytes)
+    const encryption = await groupEncryption(this.sql, groupId)
+    const encrypted = encryption?.encryption_state === 'encrypted'
+    const contentType = encrypted ? 'application/octet-stream' : checkPhoto(bytes)
+    if (encrypted && (bytes.length === 0 || bytes.length > 5 * 1024 * 1024 + 64)) throw new LedgerError('PHOTO_TOO_LARGE', 'That photo is over 5 MB. Choose a smaller one.')
     const store = this.photoStore()
     const id = newPhotoId()
     await store.put(id, bytes)
@@ -1741,7 +1862,7 @@ export class Repo {
           previous ? { field: 'photo', from: 'added', to: 'replaced' } : { field: 'photo', from: null, to: 'added' },
         ])
         await this.activity(sql, groupId, actor.participantId, previous ? 'expense.photo_replaced' : 'expense.photo_added',
-          `${actor.displayName} ${previous ? 'replaced the receipt on' : 'added a receipt to'} ${expenseLabel(current.description)}`, { expenseId, description: current.description })
+          encrypted ? ENCRYPTED_ACTIVITY : `${actor.displayName} ${previous ? 'replaced the receipt on' : 'added a receipt to'} ${expenseLabel(current.description)}`, encrypted ? { expenseId } : { expenseId, description: current.description })
       })
     } catch (error) {
       await store.remove(id).catch(() => undefined)
@@ -2614,18 +2735,23 @@ export class Repo {
     const ledger = await this.loadLedger(groupId)
     const net = participantNets(ledger.expenses, ledger.settlements).get(participantId) ?? 0
     const members = this.labeledMembers(await this.memberRows(groupId)).filter((member) => !member.removed_at).map((member) => member.display_name)
-    const latest = ledger.views
+    const encryption = await groupEncryption(this.sql, groupId)
+    const encrypted = encryption?.encryption_state === 'encrypted'
+    const latest = encrypted ? undefined : ledger.views
       .filter((expense) => !expense.deleted)
       .sort((a, b) => b.date.localeCompare(a.date))[0]
     return {
       summary: {
         id: group.id,
-        name: group.name,
+        name: encrypted ? ENCRYPTED_GROUP_NAME : group.name,
+        encryptionState: encrypted ? 'encrypted' : 'plaintext',
+        nameCiphertext: encrypted ? encryption?.name_ciphertext ?? null : null,
+        encryptionEpoch: encrypted ? Number(encryption?.encryption_epoch ?? 0) : 0,
         emoji: group.emoji ?? null,
         currency: group.settlement_currency,
         timezone: group.timezone,
         archived: Boolean(group.archived_at),
-        yourNetMinor: net,
+        yourNetMinor: encrypted ? 0 : net,
         simplify: group.simplify,
         members,
         latest: latest ? { description: latest.description, date: latest.date } : null,
