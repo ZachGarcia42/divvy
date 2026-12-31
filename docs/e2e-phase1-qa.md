@@ -48,7 +48,7 @@ Scratch domain (do not point a scratch build at the live host):
 | `EXPO_PUBLIC_E2E_RP_ID` | app build env | Sets iOS `associatedDomains` to `webcredentials:<rp id>`. |
 | `E2E_RECOVERY_RATE_LIMIT` | API env | Scratch only. Raises the recovery fetch limit above 5 per 15 minutes. Ignored when `NODE_ENV=production`. |
 
-EAS profile `e2e-scratch` builds a debuggable Android APK and an iOS build. Its checked-in env points at `https://e2e-scratch.invalid`, never `https://divvy.mooo.com`. Override those two public variables when building. Do not run the build from this change.
+EAS profile `e2e-scratch` is a store build: Android release APK, iOS local credentials with auto-increment. Its env points at `https://divvy-scratch.mooo.com` and RP ID `divvy-scratch.mooo.com`, never the live host. Do not run the build from this change.
 
 Optional: `ANDROID_SHA256_CERTS` is a comma-separated list. None are stored in the repo. Until this is set, assetlinks is served with an empty fingerprint list.
 

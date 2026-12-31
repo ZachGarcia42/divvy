@@ -61,7 +61,7 @@ p95 over 5 runs on a scratch server, not the live host:
 - Migrating the largest group: 60 s
 - Memory growth under 150 MB, no OOM
 
-Seed a large scratch group with `DIVVY_API=http://localhost:8787 node apps/api/scripts/seed-large-group.mjs`. The script refuses `divvy.mooo.com`. It signs in through the native tester path and does not use `fetch`, because Node fetch sends `Sec-Fetch-Mode` and the API then withholds the tester token.
+Seed a large scratch group with `DIVVY_API=http://localhost:8787 node apps/api/scripts/seed-large-group.mjs`. Set `DIVVY_SEED_ENCRYPTED=1` to create an encrypted 50-member, 1,000-expense group; the script encrypts names and expenses itself. The script refuses `divvy.mooo.com`. It signs in through the native tester path and does not use `fetch`, because Node fetch sends `Sec-Fetch-Mode` and the API then withholds the tester token.
 
 ## Rollback
 
