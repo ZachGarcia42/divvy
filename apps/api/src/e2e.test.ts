@@ -122,6 +122,26 @@ describe('passkey registration, unlock, recovery', () => {
     expect(await sql.query('select id from e2e_key_wraps')).toEqual([])
   })
 
+  it('removes a passkey and warns through status when one unlock method remains', async () => {
+    const { app, sql } = await setup(true)
+    const { call } = await authed(app, 'alex@example.com')
+    await registerKeys(call)
+    const before = await call('GET', '/api/e2e/status')
+    expect(before.json.passkeys).toHaveLength(1)
+    const removed = await call('DELETE', `/api/e2e/passkey/${encodeURIComponent(before.json.passkeys[0].credentialId)}`)
+    expect(removed.status).toBe(200)
+    expect(removed.json.passkeys).toHaveLength(0)
+    expect(removed.json.hasRecovery).toBe(true)
+    expect(await sql.query('select credential_id from e2e_passkeys')).toEqual([])
+  })
+
+  it('raises the recovery rate limit only outside production', async () => {
+    const { recoveryAttemptLimit } = await import('./e2e.ts')
+    expect(recoveryAttemptLimit({})).toBe(5)
+    expect(recoveryAttemptLimit({ E2E_RECOVERY_RATE_LIMIT: '40' })).toBe(40)
+    expect(recoveryAttemptLimit({ NODE_ENV: 'production', E2E_RECOVERY_RATE_LIMIT: '40' })).toBe(5)
+  })
+
   it('rate-limits recovery blob fetches per user', async () => {
     const { app } = await setup(true)
     const { call } = await authed(app, 'alex@example.com')

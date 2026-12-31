@@ -16,6 +16,7 @@ import {
   normalizeRecoveryCode,
   openSeal,
   prfCreateExtensions,
+  prfNativeExtensions,
   prfGetOptions,
   publicIdentity,
   readPrfOutput,
@@ -39,10 +40,13 @@ describe('PRF wrapping', () => {
   it('uses the design salt and always requires user verification', () => {
     expect(PRF_SALT).toBe('divvy e2e identity wrap v1')
     const created = prfCreateExtensions()
-    expect(created.prf.eval.first).toBe(bytesToBase64Url(new TextEncoder().encode(PRF_SALT)))
+    expect(created.prf.eval.first).toBeInstanceOf(Uint8Array)
+    expect(Array.from(created.prf.eval.first)).toEqual(Array.from(new TextEncoder().encode(PRF_SALT)))
+    const native = prfNativeExtensions()
+    expect(native.prf.eval.first).toEqual(Array.from(new TextEncoder().encode(PRF_SALT)))
     const got = prfGetOptions('abc', 'divvy.mooo.com', ['cred'])
     expect(got.userVerification).toBe('required')
-    expect(got.extensions.prf.eval.first).toBe(created.prf.eval.first)
+    expect(got.extensions.prf.eval.first).toBeInstanceOf(Uint8Array)
   })
 
   it('derives a wrapping key from a 32-byte PRF output and round-trips identity keys', () => {

@@ -19,6 +19,7 @@ describe('e2e client config', () => {
   it('builds PRF get options with required user verification and the design salt', () => {
     const options = prfGetOptions('challenge', 'divvy.mooo.com')
     expect(options.userVerification).toBe('required')
+    expect(options.extensions.prf.eval.first).toBeInstanceOf(Uint8Array)
     expect(PRF_SALT).toBe('divvy e2e identity wrap v1')
   })
 })

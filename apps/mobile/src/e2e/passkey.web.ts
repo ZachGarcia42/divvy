@@ -1,4 +1,5 @@
-import { prfCreateExtensions, prfGetOptions, readPrfOutput } from '@divvy/crypto'
+import { PRF_SALT_BYTES, prfGetOptions, readPrfOutput } from '@divvy/crypto'
+import { passkeyFailure } from './passkey-errors'
 
 type Cred = {
   toJSON: () => Record<string, unknown>
@@ -28,21 +29,33 @@ export async function createPasskey(options: Record<string, unknown>) {
       id: bufferFromBase64Url(String((options.user as { id: string }).id)),
     },
     authenticatorSelection: { ...(options.authenticatorSelection as object), userVerification: 'required' },
-    extensions: prfCreateExtensions(),
+    extensions: { prf: { eval: { first: PRF_SALT_BYTES } } },
   }
-  const cred = await credentials().create({ publicKey })
-  if (!cred) throw Object.assign(new Error('Passkey cancelled'), { code: 'PRF_UNAVAILABLE' })
+  let cred: Cred | null
+  try {
+    cred = await credentials().create({ publicKey })
+  } catch (reason) {
+    throw passkeyFailure(reason)
+  }
+  if (!cred) throw Object.assign(new Error('Passkey setup was cancelled'), { code: 'PASSKEY_CANCELLED' })
   return { response: cred.toJSON(), prf: readPrfOutput(cred.getClientExtensionResults().prf?.results) }
 }
 
 export async function getPasskey(options: Record<string, unknown>, rpId: string) {
   const allow = Array.isArray(options.allowCredentials) ? options.allowCredentials as { id: string }[] : []
   const publicKey = {
-    ...prfGetOptions(String(options.challenge), rpId, allow.map((row) => row.id)),
+    ...prfGetOptions(String(options.challenge), rpId, allow.map((row) => row.id), PRF_SALT_BYTES),
     challenge: bufferFromBase64Url(String(options.challenge)),
     allowCredentials: allow.map((row) => ({ type: 'public-key', id: bufferFromBase64Url(row.id) })),
   }
-  const cred = await credentials().get({ publicKey })
-  if (!cred) throw Object.assign(new Error('Passkey cancelled'), { code: 'PRF_UNAVAILABLE' })
+  let cred: Cred | null
+  try {
+    cred = await credentials().get({ publicKey })
+  } catch (reason) {
+    throw passkeyFailure(reason)
+  }
+  if (!cred) throw Object.assign(new Error('Passkey unlock was cancelled'), { code: 'PASSKEY_CANCELLED' })
   return { response: cred.toJSON(), prf: readPrfOutput(cred.getClientExtensionResults().prf?.results) }
 }
+
+export { passkeyFailure } from './passkey-errors'

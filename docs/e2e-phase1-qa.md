@@ -46,6 +46,7 @@ Scratch domain (do not point a scratch build at the live host):
 | `ANDROID_SHA256_CERTS` | API env | Comma-separated SHA-256 cert fingerprints. Include the debug or PR-build signing cert as well as upload and Play signing certs. |
 | `EXPO_PUBLIC_API_URL` | app build env | Scratch API URL. |
 | `EXPO_PUBLIC_E2E_RP_ID` | app build env | Sets iOS `associatedDomains` to `webcredentials:<rp id>`. |
+| `E2E_RECOVERY_RATE_LIMIT` | API env | Scratch only. Raises the recovery fetch limit above 5 per 15 minutes. Ignored when `NODE_ENV=production`. |
 
 EAS profile `e2e-scratch` builds a debuggable Android APK and an iOS build. Its checked-in env points at `https://e2e-scratch.invalid`, never `https://divvy.mooo.com`. Override those two public variables when building. Do not run the build from this change.
 
@@ -75,6 +76,8 @@ Optional: `ANDROID_SHA256_CERTS` is a comma-separated list. None are stored in t
 1. Sign in. After the name prompt, set up encryption.
 2. Approve the passkey with Face ID. Confirm `userVerification` is required.
 3. Save the recovery code. Setup must refuse to finish until the code is typed back. A registration that omits the recovery wrap returns `RECOVERY_REQUIRED` and leaves no passkey, identity key, or wrap row. Typing `O` for `0` or `I`/`L` for `1` still unlocks.
+4. In Chrome, passkey setup must store a passkey. Cancelling the prompt shows that setup was cancelled and does not continue. A wrong recovery code says `That recovery code isn’t right`.
+5. Account shows passkeys, can add or remove one, and warns when only one unlock method is left. `DELETE /api/e2e/passkey/:id` removes that passkey.
 4. Kill and reopen the app. Unlock with the passkey.
 5. Sign out, sign in, unlock again.
 

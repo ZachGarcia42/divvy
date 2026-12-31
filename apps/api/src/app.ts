@@ -13,6 +13,7 @@ import { createFxService } from './fx.ts'
 import { cleanNextPath, CodeError, normalizeEmail, Repo } from './repo.ts'
 import { E2E_MIN_CLIENT } from '@divvy/crypto'
 import { e2eEncryptionEnabled } from './e2e-flag.ts'
+import { recoveryAttemptLimit } from './e2e.ts'
 import { E2eKeys } from './e2e.ts'
 import { androidAssetLinks, appleAppSiteAssociation, passkeyOrigins, passkeyRpId } from './well-known.ts'
 
@@ -282,6 +283,7 @@ export function createApp(sql: Sql, options?: {
     now: options?.now ?? (() => new Date()),
     rpId,
     origins: passkeyOrigins(process.env, webOrigin),
+    recoveryLimit: recoveryAttemptLimit(process.env),
   })
   const repo = new Repo(sql, {
     now: options?.now ?? (() => new Date()),
@@ -639,6 +641,10 @@ export function createApp(sql: Sql, options?: {
     requireE2e()
     const body = await c.req.json<{ response: never }>()
     return c.json(await e2e.finishUnlock(await actor(c), body.response))
+  })
+  app.delete('/api/e2e/passkey/:credentialId', async (c) => {
+    requireE2e()
+    return c.json(await e2e.removePasskey(await actor(c), c.req.param('credentialId')))
   })
   app.get('/api/e2e/recovery', async (c) => {
     requireE2e()

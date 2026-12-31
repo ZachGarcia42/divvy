@@ -41,4 +41,4 @@ export {
   generatePhotoKey,
   type RecordType,
 } from './group.ts'
-export { PRF_SALT_BYTES, prfGetOptions, prfCreateExtensions, readPrfOutput, clientSupportsPrfHint } from './prf.ts'
+export { PRF_SALT_BYTES, prfGetOptions, prfCreateExtensions, prfNativeExtensions, readPrfOutput, clientSupportsPrfHint } from './prf.ts'

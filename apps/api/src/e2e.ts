@@ -17,11 +17,18 @@ const WRAP_MAX = 16_384
 const RECOVERY_WINDOW_MS = 15 * 60 * 1000
 const RECOVERY_MAX = 5
 
+export function recoveryAttemptLimit(env: Record<string, string | undefined> = process.env) {
+  if (env.NODE_ENV === 'production') return RECOVERY_MAX
+  const raised = Number(env.E2E_RECOVERY_RATE_LIMIT)
+  return Number.isInteger(raised) && raised > RECOVERY_MAX ? raised : RECOVERY_MAX
+}
+
 export type E2eDeps = {
   sql: Sql
   now: () => Date
   rpId: string
   origins: string[]
+  recoveryLimit?: number
 }
 
 export class E2eKeys {
@@ -179,6 +186,18 @@ export class E2eKeys {
     return { credentialId: row.credential_id, wrappedBlob: wrap[0].wrapped_blob }
   }
 
+  async removePasskey(actor: Actor, credentialId: string) {
+    const passkeys = await this.deps.sql.query<{ credential_id: string }>(`select credential_id from e2e_passkeys where user_id = $1`, [actor.userId])
+    if (!passkeys.some((row) => row.credential_id === credentialId)) throw new LedgerError('NOT_FOUND', 'That passkey is not on this account')
+    const wraps = await this.deps.sql.query<{ kind: string }>(`select kind from e2e_key_wraps where user_id = $1`, [actor.userId])
+    const remainingPasskeys = passkeys.length - 1
+    const otherMethods = wraps.filter((row) => row.kind === 'recovery' || row.kind === 'passphrase').length
+    if (remainingPasskeys + otherMethods < 1) throw new LedgerError('LAST_UNLOCK', 'Keep at least one way to unlock encryption')
+    await this.deps.sql.query(`delete from e2e_key_wraps where user_id = $1 and kind = 'passkey' and credential_id = $2`, [actor.userId, credentialId])
+    await this.deps.sql.query(`delete from e2e_passkeys where user_id = $1 and credential_id = $2`, [actor.userId, credentialId])
+    return this.status(actor)
+  }
+
   async recoveryBlob(actor: Actor) {
     this.hitRecovery(actor.userId)
     const row = await this.deps.sql.query<{ wrapped_blob: string; salt: string }>(
@@ -290,7 +309,7 @@ export class E2eKeys {
   private hitRecovery(userId: string) {
     const now = this.deps.now().getTime()
     const recent = (this.recoveryHits.get(userId) ?? []).filter((at) => now - at < RECOVERY_WINDOW_MS)
-    if (recent.length >= RECOVERY_MAX) {
+    if (recent.length >= (this.deps.recoveryLimit ?? RECOVERY_MAX)) {
       throw Object.assign(new LedgerError('RATE_LIMITED', 'Too many recovery attempts. Wait a few minutes and try again.'), {
         retryAfter: Math.ceil((recent[0]! + RECOVERY_WINDOW_MS - now) / 1000),
       })
