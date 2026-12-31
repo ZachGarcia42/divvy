@@ -63,22 +63,30 @@ export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKe
   }
   const expenses: Expense[] = []
   const settlements: Settlement[] = []
+  const comments: { id: string; body: string; targetId?: string }[] = []
+  const names = new Map(detail.members.map((member) => [member.id, member.name]))
   for (const record of detail.records ?? []) {
     const aad = recordAad({ groupId: detail.group.id, recordId: record.id, type: record.type as 'expense', epoch: record.epoch, version: record.version })
+    const blob = base64ToBytes(record.ciphertext)
     if (record.type === 'expense') {
-      const plain = decryptRecord<Expense>(groupKey, 'expense', base64ToBytes(record.ciphertext), aad)
-      expenses.push({ ...plain, id: record.id, version: record.version })
+      const plain = decryptRecord<Expense>(groupKey, 'expense', blob, aad)
+      expenses.push({
+        ...plain,
+        id: record.id,
+        version: record.version,
+        date: typeof plain.date === 'string' && plain.date ? plain.date : '1970-01-01',
+        payers: (plain.payers ?? []).map((payer) => ({ ...payer, name: payer.name || names.get(payer.participantId) || '' })),
+      })
     }
     if (record.type === 'settlement') {
-      const plain = decryptRecord<Settlement>(groupKey, 'settlement', base64ToBytes(record.ciphertext), aad)
+      const plain = decryptRecord<Settlement>(groupKey, 'settlement', blob, aad)
       settlements.push({ ...plain, id: record.id })
     }
+    if (record.type === 'comment') {
+      const plain = decryptRecord<{ body: string; targetId?: string }>(groupKey, 'comment', blob, aad)
+      comments.push({ id: record.id, body: plain.body, targetId: plain.targetId })
+    }
   }
-  const comments = (detail.records ?? []).filter((record) => record.type === 'comment').map((record) => {
-    const aad = recordAad({ groupId: detail.group.id, recordId: record.id, type: 'comment', epoch: record.epoch, version: record.version })
-    const plain = decryptRecord<{ body: string; targetId?: string }>(groupKey, 'comment', base64ToBytes(record.ciphertext), aad)
-    return { id: record.id, body: plain.body, targetId: plain.targetId }
-  })
   const netsMap = participantNets(
     expenses.map((expense) => ({ id: expense.id, kind: (expense.kind as 'expense' | 'reimbursement') ?? 'expense', payers: expense.payers, shares: expense.shares ?? [] })),
     settlements.map((settlement) => ({ id: settlement.id, fromId: settlement.fromId, toId: settlement.toId, minor: settlement.minor })),

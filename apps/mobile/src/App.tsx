@@ -1201,7 +1201,9 @@ function Ledger({
       setScreen('groups')
       return
     }
-    setDetail(await call<GroupDetail>(token, `/api/groups/${id}`))
+    const next = await call<GroupDetail>(token, `/api/groups/${id}`)
+    const identity = cachedIdentity()
+    setDetail(identity && (next.group as { encryptionState?: string }).encryptionState === 'encrypted' ? decryptGroupDetail(next as never, identity) : next)
   }
 
   const goGroups = () => {
@@ -1256,9 +1258,9 @@ function Ledger({
         const editBody = encryptedGroup
           ? encryptExpensePayload(detail.group.id, (detail.group as { encryptionEpoch?: number }).encryptionEpoch ?? 1, editing.id, {
             ...payload,
-            date: value.date ?? editing.date,
+            date: value.date ?? editing.date ?? today,
             settlementMinor: value.minor,
-            payers: [{ participantId: value.payerId, name: '', minor: value.minor }],
+            payers: [{ participantId: value.payerId, name: detail.members.find((member) => member.id === value.payerId)?.name ?? '', minor: value.minor }],
             shares,
           }, (editing.version ?? 1) + 1)
           : { ...payload, version: editing.version }
@@ -1276,9 +1278,9 @@ function Ledger({
       const body = encrypted
         ? encryptExpensePayload(detail.group.id, (detail.group as { encryptionEpoch?: number }).encryptionEpoch ?? 1, recordId!, {
           ...payload,
-          date: value.date,
+          date: value.date ?? today,
           settlementMinor: value.minor,
-          payers: [{ participantId: value.payerId, name: '', minor: value.minor }],
+          payers: [{ participantId: value.payerId, name: detail.members.find((member) => member.id === value.payerId)?.name ?? '', minor: value.minor }],
           shares,
         })
         : payload

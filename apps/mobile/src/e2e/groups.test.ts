@@ -42,6 +42,32 @@ describe('encrypted group client math', () => {
     expect(detail.payments[0]).toMatchObject({ fromId: 'b', toId: 'a', minor: 500 })
   })
 
+  it('opens a default-date expense and fills the payer name from the members', async () => {
+    const { groupByDate } = await import('../flows/view.ts')
+    const identity = generateIdentity()
+    const created = createEncryptedGroupPayload(identity, 'Cabin', '🏠')
+    const groupId = '11111111-1111-4111-8111-111111111111'
+    rememberGroupKey(groupId, created.groupKey)
+    const expenseId = newRecordId()
+    const payload = encryptExpensePayload(groupId, 1, expenseId, {
+      date: null,
+      description: 'Today',
+      settlementMinor: 1000,
+      payers: [{ participantId: 'a', name: '', minor: 1000 }],
+      shares: [{ participantId: 'a', minor: 500 }, { participantId: 'b', minor: 500 }],
+    })
+    const detail = decryptGroupDetail({
+      group: { id: groupId, name: 'Encrypted group', encryptionState: 'encrypted', encryptionEpoch: 1, nameCiphertext: created.body.encrypted.nameCiphertext, envelope: created.body.encrypted.envelope, simplify: true },
+      members: [{ id: 'a', name: 'Alex', removed: false }, { id: 'b', name: 'Sam', removed: false }],
+      yourParticipantId: 'a', nets: [], payments: [], expenses: [], settlements: [], currency: 'USD',
+      records: [{ id: expenseId, type: 'expense', epoch: 1, version: 1, ciphertext: payload.ciphertext }],
+    }, identity)
+    expect(detail.group.name).toBe('Cabin')
+    expect(detail.expenses[0]?.date).toBe('1970-01-01')
+    expect(detail.expenses[0]?.payers[0]?.name).toBe('Alex')
+    expect(() => groupByDate(detail.expenses, '2026-10-27')).not.toThrow()
+  })
+
   it('decrypts a comment with the client-chosen record id and encrypts a settlement', () => {
     const identity = generateIdentity()
     const created = createEncryptedGroupPayload(identity, 'Cabin', '🏠')

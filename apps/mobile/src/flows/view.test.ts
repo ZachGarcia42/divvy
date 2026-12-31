@@ -74,6 +74,11 @@ describe('group screen rows', () => {
     const later = { ...gas, id: 'old', date: '2026-10-20', createdAt: '2026-10-27T23:00:00.000Z' }
     expect(groupByDate([later, at('a', '2026-10-27T09:00:00.000Z')], '2026-10-27').map((d) => d.items[0]!.id)).toEqual(['a', 'old'])
   })
+
+  it('groups an expense whose date is missing instead of crashing', () => {
+    const undated = { id: 'u', date: null, description: 'Today', settlementMinor: 100, payers: [] } as never
+    expect(() => groupByDate([undated], '2026-10-27')).not.toThrow()
+  })
   it('builds the detail breakdown', () => {
     const rows = breakdown(groceries, (id) => id, 'shares', { parts: [{ participantId: 'you', weight: 2 }, { participantId: 'maya', weight: 1 }, { participantId: 'leo', weight: 1 }, { participantId: 'priya', weight: 2 }] })
     expect(rows[0]).toEqual({ id: 'you', name: 'you', paid: 12000, share: 4000, net: 8000, note: '2 shares of 6' })
