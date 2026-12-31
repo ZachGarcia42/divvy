@@ -81,6 +81,7 @@ describe('encrypted membership', () => {
     expect((await sam.call('POST', `/api/invites/${link.json.token}/accept`)).status).toBe(200)
     const waiting = await sam.call('GET', `/api/groups/${groupId}`)
     expect(waiting.json.group.envelope).toBeNull()
+    expect(waiting.json.pendingWraps).toContain(sam.userId)
 
     const shared = await alex.call('POST', `/api/groups/${groupId}/e2e/envelopes`, {
       epoch: 1,

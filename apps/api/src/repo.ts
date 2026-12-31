@@ -710,6 +710,7 @@ export class Repo {
       settlements: [],
       categories: [],
       recurrences: [],
+      pendingWraps: await this.sql.query<{ user_id: string }>(`select user_id from e2e_pending_wraps where group_id = $1`, [group.id]).then((rows) => rows.map((row) => row.user_id)),
       records: shown.map((row) => ({
         id: row.record_id,
         type: row.record_type,

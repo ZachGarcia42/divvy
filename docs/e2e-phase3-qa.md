@@ -30,7 +30,8 @@ Remove a named person from a plaintext group. No rotation body is required. Invi
 
 1. Create an encrypted group and invite a second signed-in user.
 2. Confirm the invite email and public preview say `a Divvy group`, not the real name.
-3. After they join, they see no envelope until a member posts `/api/groups/:id/e2e/envelopes` for the current epoch.
+3. After they join, they see no envelope until a member posts `/api/groups/:id/e2e/envelopes`. Any online member's app does this automatically for pending members who have published keys. The group payload lists those user ids in `pendingWraps`.
+3b. After rotation, reopening the group decrypts the name and older expenses with the key for the epoch that wrote them.
 4. Remove them without a rotation payload: 409 `ROTATION_REQUIRED`.
 5. Remove them with epoch = current + 1 and envelopes only for remaining members. If the payload seals the new key to the removed member, the server returns 400 `BAD_WRAP`, the membership stays active, and the epoch stays at 1.
 5b. After an encrypted settlement, removal with a valid rotation succeeds. The server does not recompute balances from placeholder settlement amounts.
