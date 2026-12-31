@@ -311,3 +311,45 @@ alter table users add column if not exists venmo_handle text;
 alter table users add column if not exists paypal_handle text;
 alter table users add column if not exists cashapp_handle text;
 alter table users add column if not exists zelle_handle text;
+
+-- End-to-end encryption key storage. Additive: unused while E2E_ENCRYPTION is off.
+-- The server stores wrapped blobs and public keys only. Private keys and PRF output never arrive.
+create table if not exists e2e_identity_keys (
+  user_id text primary key references users(id),
+  box_public text not null,
+  sign_public text not null,
+  signature text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists e2e_passkeys (
+  credential_id text primary key,
+  user_id text not null references users(id),
+  public_key text not null,
+  sign_count integer not null default 0,
+  transports text not null default '[]',
+  aaguid text,
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz
+);
+create index if not exists e2e_passkeys_user on e2e_passkeys (user_id);
+
+create table if not exists e2e_key_wraps (
+  id text primary key,
+  user_id text not null references users(id),
+  kind text not null,
+  credential_id text,
+  wrapped_blob text not null,
+  salt text,
+  created_at timestamptz not null default now()
+);
+create index if not exists e2e_key_wraps_user on e2e_key_wraps (user_id);
+
+create table if not exists e2e_device_links (
+  id text primary key,
+  user_id text not null references users(id),
+  code text not null,
+  ephemeral_public text not null,
+  sealed_blob text,
+  expires_at timestamptz not null
+);

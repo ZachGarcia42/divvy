@@ -7,8 +7,9 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "bundleIdentifier": "app.divvy.ledger",
+      "associatedDomains": ["webcredentials:divvy.mooo.com"],
       "config": {
         "usesNonExemptEncryption": false
       }

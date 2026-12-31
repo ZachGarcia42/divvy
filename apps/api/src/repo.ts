@@ -377,6 +377,10 @@ export class Repo {
     await this.sql.tx(async (sql) => {
       await sql.query(`delete from sessions where user_id = $1`, [actor.userId])
       await sql.query(`delete from user_identities where user_id = $1`, [actor.userId])
+      await sql.query(`delete from e2e_device_links where user_id = $1`, [actor.userId])
+      await sql.query(`delete from e2e_key_wraps where user_id = $1`, [actor.userId])
+      await sql.query(`delete from e2e_passkeys where user_id = $1`, [actor.userId])
+      await sql.query(`delete from e2e_identity_keys where user_id = $1`, [actor.userId])
       await sql.query(`delete from notifications where user_id = $1`, [actor.userId])
       await sql.query(`delete from magic_links where email = $1 or user_id = $2`, [user.email, actor.userId])
       await sql.query(

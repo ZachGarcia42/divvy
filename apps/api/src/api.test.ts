@@ -824,9 +824,9 @@ describe('ledger API', () => {
   it('tells a member reopening their used invite that they are already in, and exposes /api/config', async () => {
     const sql = await createMemorySql()
     const { app } = createApp(sql, { dev: true, rateFor: async () => '1', devSigninEmails: null })
-    expect(await (await app.request('/api/config')).json()).toEqual({ devSeed: true })
+    expect(await (await app.request('/api/config')).json()).toMatchObject({ devSeed: true, e2e: false })
     const locked = createApp(sql, { dev: true, rateFor: async () => '1', devSigninEmails: [] }).app
-    expect(await (await locked.request('/api/config')).json()).toEqual({ devSeed: false })
+    expect(await (await locked.request('/api/config')).json()).toMatchObject({ devSeed: false, e2e: false })
     const alex = await sessionFor(app, 'alex@example.com')
     const sam = await sessionFor(app, 'sam@example.com')
     const jo = await sessionFor(app, 'jo@example.com')

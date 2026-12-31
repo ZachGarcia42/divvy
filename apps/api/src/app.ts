@@ -11,6 +11,11 @@ import { appleMayLink, createVerifier, googleMayLink, hashNonce, parseClientIds,
 import { appleRevokeConfigFromEnv, createAppleRevoker, type AppleRevoker } from './apple.ts'
 import { createFxService } from './fx.ts'
 import { cleanNextPath, CodeError, normalizeEmail, Repo } from './repo.ts'
+import { E2E_MIN_CLIENT } from '@divvy/crypto'
+import { e2eEncryptionEnabled } from './e2e-flag.ts'
+import { recoveryAttemptLimit } from './e2e.ts'
+import { E2eKeys } from './e2e.ts'
+import { androidAssetLinks, appleAppSiteAssociation, passkeyOrigins, passkeyRpId } from './well-known.ts'
 
 const COOKIE = 'divvy_session'
 
@@ -169,6 +174,10 @@ export function createApp(sql: Sql, options?: {
   emailDelivery?: boolean
   /** One-line, PII-free notes about refused sign-ins (default console.warn, so they land in api.log). */
   authLog?: (line: string) => void
+  /** Override the E2E_ENCRYPTION flag (tests). Production stays off regardless of env. */
+  e2e?: boolean
+  /** WebAuthn RP ID. Defaults to the WEB_ORIGIN hostname. */
+  rpId?: string
 }) {
   const build = options?.build ?? resolveBuild()
   const dev = options?.dev ?? process.env.NODE_ENV !== 'production'
@@ -266,11 +275,21 @@ export function createApp(sql: Sql, options?: {
   const quote = options?.rateFor
     ? async (from: string, to: string, date: string) => ({ rate: await options.rateFor!(from, to, date), rateDate: date })
     : fx.quote
+  const e2eOn = e2eEncryptionEnabled(process.env, options?.e2e)
+  const webOrigin = (options?.webOrigin ?? process.env.WEB_ORIGIN ?? 'http://localhost:5173').trim().replace(/\/+$/, '')
+  const rpId = passkeyRpId(process.env, webOrigin, options?.rpId)
+  const e2e = new E2eKeys({
+    sql,
+    now: options?.now ?? (() => new Date()),
+    rpId,
+    origins: passkeyOrigins(process.env, webOrigin),
+    recoveryLimit: recoveryAttemptLimit(process.env),
+  })
   const repo = new Repo(sql, {
     now: options?.now ?? (() => new Date()),
     rateFor: async (from, to, date) => (await quote(from, to, date)).rate,
     quote,
-    webOrigin: (options?.webOrigin ?? process.env.WEB_ORIGIN ?? 'http://localhost:5173').trim().replace(/\/+$/, ''),
+    webOrigin,
     photos: options?.photoStore ?? createPhotoStore(options?.photoDir ?? defaultPhotoDir()),
   })
   const app = new Hono()
@@ -357,6 +376,9 @@ export function createApp(sql: Sql, options?: {
 
   const web = createWebDist(options?.webDist !== undefined ? options.webDist : process.env.WEB_DIST)
   // Landing pages for links in emails and shares (WEB_ORIGIN may be this API). Each opens the app.
+  // Passkey domain association. Explicit routes: the static handler refuses dotfile paths such as /.well-known/.
+  app.get('/.well-known/apple-app-site-association', (c) => c.json(appleAppSiteAssociation()))
+  app.get('/.well-known/assetlinks.json', (c) => c.json(androidAssetLinks()))
   app.get('/privacy', (c) => c.html(privacyPage()))
   app.get('/delete-account', (c) => c.html(deleteAccountPage()))
   app.get('/login', (c) => {
@@ -386,7 +408,12 @@ export function createApp(sql: Sql, options?: {
 
   app.get('/api/health', (c) => c.json({ ok: true, build }))
   // Lets clients hide tester-only affordances (the sample apartment) without probing /api/dev/*.
-  app.get('/api/config', (c) => c.json({ devSeed: devRoutes }))
+  app.get('/api/config', (c) => c.json({
+    devSeed: devRoutes,
+    e2e: e2eOn,
+    e2eMinClient: E2E_MIN_CLIENT,
+    e2eRpId: e2eOn ? rpId : null,
+  }))
 
   const readBody = async (c: { req: { json: () => Promise<unknown> } }) => {
     const body = await c.req.json().catch(() => null)
@@ -589,6 +616,91 @@ export function createApp(sql: Sql, options?: {
     const body = await c.req.json<{ sourceId: string; targetId: string }>()
     await repo.linkParticipants(await actor(c), body.sourceId, body.targetId)
     return c.json({ ok: true })
+  })
+
+  const requireE2e = () => {
+    if (!e2eOn) throw new LedgerError('NOT_FOUND', 'Not found')
+  }
+  app.get('/api/e2e/status', async (c) => {
+    requireE2e()
+    return c.json(await e2e.status(await actor(c)))
+  })
+  app.post('/api/e2e/passkey/register/options', async (c) => {
+    requireE2e()
+    return c.json(await e2e.registrationOptions(await actor(c)))
+  })
+  app.post('/api/e2e/passkey/register', async (c) => {
+    requireE2e()
+    return c.json(await e2e.finishRegistration(await actor(c), await c.req.json()))
+  })
+  app.post('/api/e2e/passkey/unlock/options', async (c) => {
+    requireE2e()
+    return c.json(await e2e.unlockOptions(await actor(c)))
+  })
+  app.post('/api/e2e/passkey/unlock', async (c) => {
+    requireE2e()
+    const body = await c.req.json<{ response: never }>()
+    return c.json(await e2e.finishUnlock(await actor(c), body.response))
+  })
+  app.delete('/api/e2e/passkey/:credentialId', async (c) => {
+    requireE2e()
+    return c.json(await e2e.removePasskey(await actor(c), c.req.param('credentialId')))
+  })
+  app.get('/api/e2e/recovery', async (c) => {
+    requireE2e()
+    try {
+      return c.json(await e2e.recoveryBlob(await actor(c)))
+    } catch (error) {
+      if (error instanceof LedgerError && error.code === 'RATE_LIMITED') {
+        const retry = (error as { retryAfter?: number }).retryAfter ?? 60
+        c.header('Retry-After', String(retry))
+      }
+      throw error
+    }
+  })
+  app.post('/api/e2e/recovery', async (c) => {
+    requireE2e()
+    const body = await c.req.json<{ salt: string; wrappedBlob: string }>()
+    return c.json(await e2e.saveRecovery(await actor(c), body.salt, body.wrappedBlob))
+  })
+  app.get('/api/e2e/passphrase', async (c) => {
+    requireE2e()
+    try {
+      return c.json(await e2e.passphraseBlob(await actor(c)))
+    } catch (error) {
+      if (error instanceof LedgerError && error.code === 'RATE_LIMITED') {
+        c.header('Retry-After', String((error as { retryAfter?: number }).retryAfter ?? 60))
+      }
+      throw error
+    }
+  })
+  app.post('/api/e2e/passphrase', async (c) => {
+    requireE2e()
+    const body = await c.req.json<{ salt: string; wrappedBlob: string }>()
+    return c.json(await e2e.savePassphrase(await actor(c), body.salt, body.wrappedBlob))
+  })
+  app.post('/api/e2e/identity', async (c) => {
+    requireE2e()
+    return c.json(await e2e.publishIdentity(await actor(c), await c.req.json()))
+  })
+  app.post('/api/e2e/directory', async (c) => {
+    requireE2e()
+    const body = await c.req.json<{ userIds: string[] }>()
+    return c.json(await e2e.directory(await actor(c), Array.isArray(body.userIds) ? body.userIds : []))
+  })
+  app.post('/api/e2e/link/start', async (c) => {
+    requireE2e()
+    const body = await c.req.json<{ ephemeralPublic: string }>()
+    return c.json(await e2e.startLink(await actor(c), body.ephemeralPublic))
+  })
+  app.get('/api/e2e/link/:id', async (c) => {
+    requireE2e()
+    return c.json(await e2e.linkStatus(await actor(c), c.req.param('id')))
+  })
+  app.post('/api/e2e/link/:id', async (c) => {
+    requireE2e()
+    const body = await c.req.json<{ sealedBlob: string }>()
+    return c.json(await e2e.completeLink(await actor(c), c.req.param('id'), body.sealedBlob))
   })
 
   app.get('/api/home', async (c) => c.json(await repo.home(await actor(c))))
