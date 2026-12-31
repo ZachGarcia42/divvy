@@ -29,8 +29,11 @@ export function PhotoImage({ source, style, resizeMode = 'cover', testID, label 
     let cancelled = false
     setLoaded(null)
     fetch(source.url, { headers: source.headers })
-      .then((res) => (res.ok ? res.blob() : Promise.reject(new Error('photo'))))
-      .then(toDataUrl)
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error('photo'))))
+      .then((buffer) => {
+        const bytes = source.kind === 'remote' && source.decrypt ? source.decrypt(new Uint8Array(buffer)) : new Uint8Array(buffer)
+        return toDataUrl(new Blob([bytes as unknown as Blob]))
+      })
       .then((url) => { cache.set(cacheKey(source), url); if (!cancelled) setLoaded(url) })
       .catch(() => undefined)
     return () => { cancelled = true }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { generateIdentity } from '@divvy/crypto'
-import { createEncryptedGroupPayload, decryptGroupDetail, encryptExpensePayload, newRecordId, rememberGroupKey } from './groups.ts'
+import { createEncryptedGroupPayload, decryptGroupDetail, encryptCommentPayload, encryptExpensePayload, encryptSettlementPayload, newRecordId, rememberGroupKey } from './groups.ts'
 
 describe('encrypted group client math', () => {
   it('creates a sealed group and decrypts an expense into client-side balances', () => {
@@ -38,6 +38,29 @@ describe('encrypted group client math', () => {
     }, identity)
     expect(detail.expenses[0]?.description).toBe('Firewood')
     expect(detail.nets.find((row) => row.participantId === 'a')?.netMinor).toBe(500)
+    expect(detail.expenses[0]?.shares).toEqual(expense.shares)
     expect(detail.payments[0]).toMatchObject({ fromId: 'b', toId: 'a', minor: 500 })
+  })
+
+  it('decrypts a comment with the client-chosen record id and encrypts a settlement', () => {
+    const identity = generateIdentity()
+    const created = createEncryptedGroupPayload(identity, 'Cabin', '🏠')
+    const groupId = '11111111-1111-4111-8111-111111111111'
+    rememberGroupKey(groupId, created.groupKey)
+    const commentId = newRecordId()
+    const comment = encryptCommentPayload(groupId, 1, commentId, 'Bring the canoe', 'expense-1')
+    const settlementId = newRecordId()
+    const settlement = encryptSettlementPayload(groupId, 1, settlementId, { fromId: 'b', toId: 'a', minor: 500, fromName: 'Sam', toName: 'Alex' })
+    const detail = decryptGroupDetail({
+      group: { id: groupId, name: 'Encrypted group', encryptionState: 'encrypted', encryptionEpoch: 1, nameCiphertext: created.body.encrypted.nameCiphertext, envelope: created.body.encrypted.envelope, simplify: true },
+      members: [{ id: 'a', name: 'Alex', removed: false }, { id: 'b', name: 'Sam', removed: false }],
+      yourParticipantId: 'a', nets: [], payments: [], expenses: [], settlements: [], currency: 'USD',
+      records: [
+        { id: commentId, type: 'comment', epoch: 1, version: 1, ciphertext: comment.ciphertext },
+        { id: settlementId, type: 'settlement', epoch: 1, version: 1, ciphertext: settlement.ciphertext },
+      ],
+    }, identity)
+    expect(detail.comments?.[0]).toMatchObject({ id: commentId, body: 'Bring the canoe', targetId: 'expense-1' })
+    expect(detail.settlements[0]).toMatchObject({ id: settlementId, minor: 500 })
   })
 })

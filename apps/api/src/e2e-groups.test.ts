@@ -103,13 +103,22 @@ describe('encrypted new groups', () => {
       ciphertext: bytesToBase64(encryptRecord(groupKey, 'expense', { description: SECRET, settlementMinor: 4200 }, recordAad({ groupId, recordId: expenseId, type: 'expense', epoch: 1, version: 1 }))),
     })
     expect(expense.status).toBe(200)
-    await alex.call('POST', `/api/groups/${groupId}/comments`, {
+    const commentId = '33333333-3333-4333-8333-333333333333'
+    const commented = await alex.call('POST', `/api/groups/${groupId}/comments`, {
+      id: commentId,
       targetType: 'expense',
       targetId: expenseId,
       body: SECRET,
       epoch: 1,
-      ciphertext: bytesToBase64(encryptRecord(groupKey, 'comment', { body: SECRET }, recordAad({ groupId, recordId: 'c1', type: 'comment', epoch: 1, version: 1 }))),
+      ciphertext: bytesToBase64(encryptRecord(groupKey, 'comment', { body: SECRET }, recordAad({ groupId, recordId: commentId, type: 'comment', epoch: 1, version: 1 }))),
     })
+    expect(commented.json.id).toBe(commentId)
+    const rejected = await app.request(`/api/groups/${groupId}/expenses/${expenseId}/photo`, {
+      method: 'PUT',
+      headers: { ...alex.headers, 'content-type': 'image/jpeg' },
+      body: Uint8Array.of(0xff, 0xd8, 0xff, 0xdb, 0x00, 0x01, 0x02, 0x03) as unknown as BodyInit,
+    })
+    expect(rejected.status).toBe(400)
     const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xdb, 0x00, 0x01, 0x02, 0x03)
     const photoCipher = encryptRecord(groupKey, 'photo', { note: SECRET }, recordAad({ groupId, recordId: expenseId, type: 'photo', epoch: 1, version: 1 }))
     const uploaded = await app.request(`/api/groups/${groupId}/expenses/${expenseId}/photo`, {

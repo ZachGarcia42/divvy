@@ -828,7 +828,7 @@ export function createApp(sql: Sql, options?: {
   app.post('/api/groups/:id/comments', async (c) => {
     const body = await readBody(c)
     if (!body) throw new LedgerError('BAD_COMMENT', 'Send a JSON object')
-    return c.json(await repo.addComment(await actor(c), c.req.param('id'), body.targetType, body.targetId, body.body, { epoch: typeof body.epoch === 'number' ? body.epoch : undefined, ciphertext: typeof body.ciphertext === 'string' ? body.ciphertext : undefined }))
+    return c.json(await repo.addComment(await actor(c), c.req.param('id'), body.targetType, body.targetId, body.body, { epoch: typeof body.epoch === 'number' ? body.epoch : undefined, ciphertext: typeof body.ciphertext === 'string' ? body.ciphertext : undefined, id: typeof body.id === 'string' ? body.id : undefined }))
   })
   app.delete('/api/groups/:id/comments/:commentId', async (c) => {
     await repo.deleteComment(await actor(c), c.req.param('id'), c.req.param('commentId'))

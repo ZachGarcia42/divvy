@@ -74,6 +74,11 @@ export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKe
       settlements.push({ ...plain, id: record.id })
     }
   }
+  const comments = (detail.records ?? []).filter((record) => record.type === 'comment').map((record) => {
+    const aad = recordAad({ groupId: detail.group.id, recordId: record.id, type: 'comment', epoch: record.epoch, version: record.version })
+    const plain = decryptRecord<{ body: string; targetId?: string }>(groupKey, 'comment', base64ToBytes(record.ciphertext), aad)
+    return { id: record.id, body: plain.body, targetId: plain.targetId }
+  })
   const netsMap = participantNets(
     expenses.map((expense) => ({ id: expense.id, kind: (expense.kind as 'expense' | 'reimbursement') ?? 'expense', payers: expense.payers, shares: expense.shares ?? [] })),
     settlements.map((settlement) => ({ id: settlement.id, fromId: settlement.fromId, toId: settlement.toId, minor: settlement.minor })),
@@ -90,17 +95,52 @@ export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKe
     settlements,
     nets: detail.members.map((member) => ({ participantId: member.id, netMinor: netsMap.get(member.id) ?? 0 })),
     payments,
-  }
+    comments,
+  } as GroupDetail
 }
 
-export function encryptExpensePayload(groupId: string, epoch: number, recordId: string, expense: unknown) {
+export function encryptExpensePayload(groupId: string, epoch: number, recordId: string, expense: unknown, version = 1) {
   const groupKey = groupKeyOf(groupId)
   if (!groupKey) throw new Error('Unlock this group first')
   return {
     id: recordId,
     epoch,
-    ciphertext: bytesToBase64(encryptRecord(groupKey, 'expense', expense, recordAad({ groupId, recordId, type: 'expense', epoch, version: 1 }))),
+    version,
+    ciphertext: bytesToBase64(encryptRecord(groupKey, 'expense', expense, recordAad({ groupId, recordId, type: 'expense', epoch, version }))),
   }
+}
+
+export function encryptSettlementPayload(groupId: string, epoch: number, recordId: string, settlement: unknown) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  return {
+    id: recordId,
+    epoch,
+    ciphertext: bytesToBase64(encryptRecord(groupKey, 'settlement', settlement, recordAad({ groupId, recordId, type: 'settlement', epoch, version: 1 }))),
+  }
+}
+
+export function encryptCommentPayload(groupId: string, epoch: number, recordId: string, body: string, targetId?: string) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  return {
+    id: recordId,
+    epoch,
+    ciphertext: bytesToBase64(encryptRecord(groupKey, 'comment', { body, targetId }, recordAad({ groupId, recordId, type: 'comment', epoch, version: 1 }))),
+  }
+}
+
+export function encryptPhotoBytes(groupId: string, epoch: number, expenseId: string, bytes: Uint8Array) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  return encryptRecord(groupKey, 'photo', { bytes: bytesToBase64(bytes) }, recordAad({ groupId, recordId: expenseId, type: 'photo', epoch, version: 1 }))
+}
+
+export function decryptPhotoBytes(groupId: string, epoch: number, expenseId: string, blob: Uint8Array) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  const opened = decryptRecord<{ bytes: string }>(groupKey, 'photo', blob, recordAad({ groupId, recordId: expenseId, type: 'photo', epoch, version: 1 }))
+  return base64ToBytes(opened.bytes)
 }
 
 export function newRecordId() {

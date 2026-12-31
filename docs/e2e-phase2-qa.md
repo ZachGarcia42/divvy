@@ -37,8 +37,9 @@ Leave `NODE_ENV` unset.
 1. Finish phase 1 setup and unlock.
 2. Create a group. The server row name is `Encrypted group`. The app shows the real name after decrypting.
 3. Add an expense. Confirm balances and settle-up suggestions appear after the client decrypts.
-4. Attach a receipt. The stored file must not start with JPEG/PNG/WebP magic bytes.
-5. Add a comment through the API. The `comments.body` column stays empty.
+4. Attach a receipt from the app. The client encrypts it first. A plaintext JPEG upload returns 400 `BAD_CIPHERTEXT`. The stored file must not start with JPEG/PNG/WebP magic bytes.
+5. Add a comment in the expense screen. The client chooses the comment id, and reopening the expense shows the decrypted text. The `comments.body` column stays empty.
+5b. Add an expense with a split. Reopening the group shows balances that add up, and Settle up records an encrypted payment.
 6. Open the group from an old client (`x-divvy-client: 1.0.0` or no header). Expect 426 `UPDATE_REQUIRED` and the message to update Divvy.
 
 ## Name-only people

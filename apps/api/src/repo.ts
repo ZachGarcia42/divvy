@@ -1086,6 +1086,17 @@ export class Repo {
 
   async updateExpense(actor: Actor, groupId: string, expenseId: string, input: ExpenseInput) {
     await this.requireMember(actor, groupId)
+    const encrypted = await this.encryptedWrite(groupId, (input as { epoch?: number }).epoch)
+    if (encrypted) {
+      const ciphertext = (input as { ciphertext?: string }).ciphertext
+      if (typeof ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted expenses must be sent as ciphertext')
+      const current = await this.one<{ version: number }>(`select version from expenses where id = $1 and group_id = $2`, [expenseId, groupId])
+      if (!current) throw new LedgerError('NOT_FOUND', 'Expense not found')
+      const version = Number(current.version) + 1
+      await this.sql.query(`update expenses set version = $1 where id = $2`, [version, expenseId])
+      await putRecord(this.sql, groupId, expenseId, 'expense', Number(encrypted.encryption_epoch), version, ciphertext, this.deps.now().toISOString())
+      return
+    }
     const current = await this.mustExpense(groupId, expenseId)
     if (current.deleted_at) throw new LedgerError('NOT_FOUND', 'Expense not found')
     if (input.version === undefined) throw new LedgerError('STALE', 'Reload this expense and try again')
@@ -1213,12 +1224,12 @@ export class Repo {
     await this.activity(this.sql, destinationGroupId, actor.participantId, 'expense.moved', `${actor.displayName} moved ${expenseLabel(expense.description)} in`, { ...moved, direction: 'in', otherGroupId: groupId })
   }
 
-  async createSettlement(actor: Actor, groupId: string, input: { fromId: string; toId: string; minor: number; date?: string; note?: string; epoch?: number; ciphertext?: string }) {
+  async createSettlement(actor: Actor, groupId: string, input: { fromId: string; toId: string; minor: number; date?: string; note?: string; epoch?: number; ciphertext?: string; id?: string }) {
     await this.requireMember(actor, groupId)
     const encrypted = await this.encryptedWrite(groupId, input.epoch)
     if (encrypted) {
       if (typeof input.ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted settlements must be sent as ciphertext')
-      const id = newId()
+      const id = typeof input.id === 'string' && /^[0-9a-f-]{36}$/i.test(input.id) ? input.id : newId()
       await this.sql.query(
         `insert into settlements (id, group_id, settlement_date, from_participant_id, to_participant_id, minor, note) values ($1,$2,'1970-01-01',$3,$4,0,'')`,
         [id, groupId, actor.participantId, actor.participantId],
@@ -1482,12 +1493,12 @@ export class Repo {
     }))
   }
 
-  async addComment(actor: Actor, groupId: string, targetType: unknown, targetId: unknown, body: unknown, extra?: { epoch?: number; ciphertext?: string }) {
+  async addComment(actor: Actor, groupId: string, targetType: unknown, targetId: unknown, body: unknown, extra?: { epoch?: number; ciphertext?: string; id?: string }) {
     await this.requireMember(actor, groupId)
     const encrypted = await this.encryptedWrite(groupId, extra?.epoch)
     if (encrypted) {
       if (typeof extra?.ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted comments must be sent as ciphertext')
-      const id = newId()
+      const id = typeof extra.id === 'string' && /^[0-9a-f-]{36}$/i.test(extra.id) ? extra.id : newId()
       await this.sql.query(
         `insert into comments (id, group_id, target_type, target_id, author_participant_id, body) values ($1,$2,$3,$4,$5,'')`,
         [id, groupId, typeof targetType === 'string' ? targetType : 'expense', typeof targetId === 'string' ? targetId : id, actor.participantId],
@@ -1906,6 +1917,9 @@ export class Repo {
     const encryption = await groupEncryption(this.sql, groupId)
     const encrypted = encryption?.encryption_state === 'encrypted'
     const contentType = encrypted ? 'application/octet-stream' : checkPhoto(bytes)
+    if (encrypted && (bytes[0] === 0xff || (bytes[0] === 0x89 && bytes[1] === 0x50) || (bytes[0] === 0x52 && bytes[1] === 0x49))) {
+      throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted groups accept receipt photos only as ciphertext')
+    }
     if (encrypted && (bytes.length === 0 || bytes.length > 5 * 1024 * 1024 + 64)) throw new LedgerError('PHOTO_TOO_LARGE', 'That photo is over 5 MB. Choose a smaller one.')
     const store = this.photoStore()
     const id = newPhotoId()
