@@ -679,6 +679,8 @@ export class Repo {
        where s.group_id = $1`,
       [group.id],
     )
+    const snapshotReady = Boolean(snapshot && snapshot.stamp === stamp && Number(snapshot.epoch) === Number(encryption.encryption_epoch) && snapshot.sign_public)
+    const shown = page && snapshotReady ? visible : records
     return {
       group: {
         ...publicGroup(group),
@@ -698,7 +700,7 @@ export class Repo {
       settlements: [],
       categories: [],
       recurrences: [],
-      records: visible.map((row) => ({
+      records: shown.map((row) => ({
         id: row.record_id,
         type: row.record_type,
         epoch: Number(row.epoch),
@@ -706,8 +708,8 @@ export class Repo {
         ciphertext: row.ciphertext,
       })),
       recordStamp: stamp,
-      recordsComplete: visible.length === records.length,
-      balanceSnapshot: snapshot && snapshot.stamp === stamp && Number(snapshot.epoch) === Number(encryption.encryption_epoch) && snapshot.sign_public
+      recordsComplete: shown.length === records.length,
+      balanceSnapshot: snapshotReady && snapshot
         ? { epoch: Number(snapshot.epoch), stamp: snapshot.stamp, ciphertext: snapshot.ciphertext, signature: snapshot.signature, signerId: snapshot.signer_user_id, signPublic: snapshot.sign_public }
         : null,
       currency: group.settlement_currency,

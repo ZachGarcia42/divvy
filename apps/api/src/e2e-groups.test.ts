@@ -327,11 +327,10 @@ describe('encrypted new groups', () => {
         ciphertext: bytesToBase64(encryptRecord(groupKey, 'expense', { description: SECRET, settlementMinor: 1000 + i }, recordAad({ groupId, recordId: id, type: 'expense', epoch: 1, version: 1 }))),
       })
     }
-    const page = await alex.call('GET', `/api/groups/${groupId}?records=page&limit=2`)
-    expect(page.status).toBe(200)
-    expect(page.json.records.filter((row: { type: string }) => row.type === 'expense')).toHaveLength(2)
-    expect(page.json.recordsComplete).toBe(false)
-    expect(JSON.stringify(page.json)).not.toContain(SECRET)
+    const before = await alex.call('GET', `/api/groups/${groupId}?records=page&limit=2`)
+    expect(before.status).toBe(200)
+    expect(before.json.recordsComplete).toBe(true)
+    expect(JSON.stringify(before.json)).not.toContain(SECRET)
     const full = await alex.call('GET', `/api/groups/${groupId}`)
     const saved = await alex.call('POST', `/api/groups/${groupId}/e2e/balances`, {
       epoch: 1,
@@ -344,6 +343,8 @@ describe('encrypted new groups', () => {
     expect(stored[0]?.ciphertext).not.toContain('3000')
     const again = await alex.call('GET', `/api/groups/${groupId}?records=page&limit=2`)
     expect(again.json.balanceSnapshot?.stamp).toBe(full.json.recordStamp)
+    expect(again.json.records.filter((row: { type: string }) => row.type === 'expense')).toHaveLength(2)
+    expect(again.json.recordsComplete).toBe(false)
     const stale = await alex.call('POST', `/api/groups/${groupId}/e2e/balances`, { epoch: 1, stamp: 'nope', ciphertext: bytesToBase64(randomBytes(40)), signature: bytesToBase64(randomBytes(64)) })
     expect(stale.status).toBe(409)
     const zipped = await app.request(`/api/groups/${groupId}`, { headers: { ...alex.headers, 'accept-encoding': 'gzip' } })
