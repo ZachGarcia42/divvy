@@ -627,7 +627,23 @@ export class Repo {
     const encryption = await groupEncryption(this.sql, groupId)
     if (encryption?.encryption_state === 'encrypted') {
       if (clientVersion !== undefined) assertClientCanOpenEncrypted(clientVersion)
-      return this.encryptedGroupDetail(actor, group, encryption, page)
+      const encrypted = await this.encryptedGroupDetail(actor, group, encryption, page)
+      const retained = await this.one<{ plaintext_retained: boolean }>(`select plaintext_retained from groups where id = $1`, [groupId])
+      if (retained?.plaintext_retained) {
+        const members = this.labeledMembers(await this.memberRows(groupId))
+        const ledger = await this.loadLedger(groupId)
+        return {
+          ...encrypted,
+          dualRead: true,
+          plaintext: {
+            name: group.name,
+            expenses: ledger.views.filter((expense) => !expense.deleted),
+            settlements: ledger.settlementViews.filter((settlement) => !settlement.deleted),
+            members: members.map(publicMember),
+          },
+        }
+      }
+      return encrypted
     }
     const members = this.labeledMembers(await this.memberRows(groupId))
     const ledger = await this.loadLedger(groupId)
@@ -1107,6 +1123,53 @@ export class Repo {
       }
       await this.activity(sql, groupId, actor.participantId, 'member.removed', encrypted ? ENCRYPTED_ACTIVITY : `${target.display_name} left the group`, { participantId })
     })
+  }
+
+  async startMigration(actor: Actor, groupId: string) {
+    if (!this.deps.e2e) throw new LedgerError('NOT_FOUND', 'Not found')
+    await this.requireMember(actor, groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state === 'encrypted') throw new LedgerError('ALREADY_ENCRYPTED', 'This group is already encrypted')
+    const lock = await this.one<{ user_id: string }>(`select user_id from e2e_migration_locks where group_id = $1`, [groupId])
+    if (lock && lock.user_id !== actor.userId) throw new LedgerError('MIGRATING', 'Another member is encrypting this group')
+    await this.sql.query(
+      `insert into e2e_migration_locks (group_id, user_id) values ($1,$2) on conflict (group_id) do update set user_id = excluded.user_id, started_at = now()`,
+      [groupId, actor.userId],
+    )
+    await this.sql.query(`update groups set encryption_state = 'migrating' where id = $1`, [groupId])
+    return this.groupDetail(actor, groupId)
+  }
+
+  async commitMigration(actor: Actor, groupId: string, input: {
+    nameCiphertext: string
+    envelope: string
+    records: { id: string; type: string; ciphertext: string }[]
+    envelopes?: { userId: string; sealedKey: string }[]
+  }) {
+    if (!this.deps.e2e) throw new LedgerError('NOT_FOUND', 'Not found')
+    await this.requireMember(actor, groupId)
+    const lock = await this.one<{ user_id: string }>(`select user_id from e2e_migration_locks where group_id = $1`, [groupId])
+    if (!lock || lock.user_id !== actor.userId) throw new LedgerError('MIGRATING', 'Start encryption again before saving it')
+    const now = this.deps.now().toISOString()
+    const kept = await this.mustGroup(groupId)
+    await markGroupEncrypted(this.sql, groupId, { nameCiphertext: input.nameCiphertext, envelope: input.envelope, epoch: 1 }, actor.userId, now)
+    // Migration is non-destructive: restore the plaintext name and emoji so dual-read and rollback still work.
+    await this.sql.query(`update groups set name = $1, emoji = $2, plaintext_retained = true where id = $3`, [kept.name, kept.emoji ?? null, groupId])
+    for (const record of input.records ?? []) {
+      await putRecord(this.sql, groupId, record.id, record.type, 1, 1, record.ciphertext, now)
+    }
+    for (const envelope of input.envelopes ?? []) {
+      await this.sql.query(
+        `insert into e2e_group_envelopes (group_id, epoch, user_id, sealed_key) values ($1,1,$2,$3) on conflict do nothing`,
+        [groupId, envelope.userId, envelope.sealedKey],
+      )
+    }
+    await this.sql.query(
+      `update notifications set title = $1, body = $2 where group_id = $3`,
+      ['Group update', 'Open Divvy to see what changed.', groupId],
+    )
+    await this.sql.query(`delete from e2e_migration_locks where group_id = $1`, [groupId])
+    return this.groupDetail(actor, groupId)
   }
 
   async rotateGroup(actor: Actor, groupId: string, epoch: number, envelopes: { userId: string; sealedKey: string }[]) {

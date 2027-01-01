@@ -326,7 +326,7 @@ export function createApp(sql: Sql, options?: {
         : error.code === 'APPLE_CONFIRMATION_REQUIRED' ? 400
         : error.code === 'APPLE_REVOKE_FAILED' ? 502
         : error.code === 'NOT_FOUND' ? 404
-        : error.code === 'STALE' || error.code === 'STALE_EPOCH' || error.code === 'STALE_LEDGER' || error.code === 'ROTATION_REQUIRED' || error.code === 'EMAIL_IN_USE' ? 409
+        : error.code === 'STALE' || error.code === 'STALE_EPOCH' || error.code === 'STALE_LEDGER' || error.code === 'ROTATION_REQUIRED' || error.code === 'MIGRATING' || error.code === 'EMAIL_IN_USE' ? 409
         : error.code === 'UPDATE_REQUIRED' ? 426
         : error.code === 'RATE_LIMITED' ? 429
         : error.code === 'ARCHIVED' ? 410
@@ -756,6 +756,14 @@ export function createApp(sql: Sql, options?: {
     if (!e2eOn) throw new LedgerError('NOT_FOUND', 'Not found')
     const body = await c.req.json<{ epoch: number; envelopes: { userId: string; sealedKey: string }[] }>()
     return c.json(await repo.rotateGroup(await actor(c), c.req.param('id'), body.epoch, body.envelopes ?? []))
+  })
+  app.post('/api/groups/:id/e2e/migrate/start', async (c) => {
+    if (!e2eOn) throw new LedgerError('NOT_FOUND', 'Not found')
+    return c.json(await repo.startMigration(await actor(c), c.req.param('id')))
+  })
+  app.post('/api/groups/:id/e2e/migrate/commit', async (c) => {
+    if (!e2eOn) throw new LedgerError('NOT_FOUND', 'Not found')
+    return c.json(await repo.commitMigration(await actor(c), c.req.param('id'), await c.req.json()))
   })
   app.post('/api/groups/:id/e2e/envelopes', async (c) => {
     if (!e2eOn) throw new LedgerError('NOT_FOUND', 'Not found')

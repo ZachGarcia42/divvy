@@ -369,6 +369,14 @@ create table if not exists e2e_balance_snapshots (
   updated_at timestamptz not null default now()
 );
 
+create table if not exists e2e_migration_locks (
+  group_id text primary key references groups(id) on delete cascade,
+  user_id text not null references users(id),
+  started_at timestamptz not null default now()
+);
+
+alter table groups add column if not exists plaintext_retained boolean not null default false;
+
 create table if not exists e2e_pending_wraps (
   group_id text not null references groups(id) on delete cascade,
   user_id text not null references users(id),
