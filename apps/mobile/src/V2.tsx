@@ -631,7 +631,7 @@ export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, o
 }) {
   const { emoji, title } = groupIcon(detail.group)
   const youNet = detail.nets.find((n) => n.participantId === detail.yourParticipantId)?.netMinor ?? 0
-  const spend = detail.expenses.filter((e) => e.kind !== 'reimbursement').reduce((a, e) => a + e.settlementMinor, 0)
+  const spend = detail.spendMinor ?? detail.expenses.filter((e) => e.kind !== 'reimbursement').reduce((a, e) => a + e.settlementMinor, 0)
   const active = detail.members.filter((m) => !m.removed)
   const [shown, setShown] = useState(50)
   useEffect(() => {

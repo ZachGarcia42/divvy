@@ -8,6 +8,9 @@ import {
   openSeal,
   recordAad,
   sealTo,
+  signBytes,
+  utf8,
+  verifyBytes,
   type IdentityKeyPair,
 } from '@divvy/crypto'
 import type { Expense, GroupDetail, Settlement } from '../types'
@@ -45,7 +48,44 @@ export function openGroupEnvelope(identity: IdentityKeyPair, envelope: string) {
 
 type EncryptedDetail = GroupDetail & {
   records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]
+  recordStamp?: string
+  recordsComplete?: boolean
+  balanceSnapshot?: { epoch: number; stamp: string; ciphertext: string; signature: string; signerId: string; signPublic: string } | null
   group: GroupDetail['group'] & { encryptionState?: string; encryptionEpoch?: number; nameCiphertext?: string | null; envelope?: string | null }
+}
+
+export async function recordStamp(records: { id: string; type: string; epoch: number; version: number }[]) {
+  const lines = records.map((row) => `${row.type}|${row.id}|${row.epoch}|${row.version}`).sort().join('\n')
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(lines))
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function balanceMessage(groupId: string, stamp: string, ciphertext: string) {
+  return utf8(`divvy-balance-v1|${groupId}|${stamp}|${ciphertext}`)
+}
+
+export function sealBalanceSnapshot(identity: IdentityKeyPair, groupId: string, epoch: number, stamp: string, detail: GroupDetail) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  const spendMinor = detail.expenses.filter((expense) => expense.kind !== 'reimbursement').reduce((sum, expense) => sum + expense.settlementMinor, 0)
+  const ciphertext = bytesToBase64(encryptRecord(groupKey, 'balance', { stamp, nets: detail.nets, payments: detail.payments, spendMinor }, recordAad({ groupId, recordId: 'balance', type: 'balance', epoch, version: 1 })))
+  return {
+    epoch,
+    stamp,
+    ciphertext,
+    signature: bytesToBase64(signBytes(identity.signSecret, balanceMessage(groupId, stamp, ciphertext))),
+  }
+}
+
+export function openBalanceSnapshot(groupId: string, snapshot: NonNullable<EncryptedDetail['balanceSnapshot']>) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) return null
+  if (!verifyBytes(base64ToBytes(snapshot.signPublic), balanceMessage(groupId, snapshot.stamp, snapshot.ciphertext), base64ToBytes(snapshot.signature))) return null
+  try {
+    return decryptRecord<{ stamp: string; nets: GroupDetail['nets']; payments: GroupDetail['payments']; spendMinor: number }>(groupKey, 'balance', base64ToBytes(snapshot.ciphertext), recordAad({ groupId, recordId: 'balance', type: 'balance', epoch: snapshot.epoch, version: 1 }))
+  } catch {
+    return null
+  }
 }
 
 export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKeyPair): GroupDetail {

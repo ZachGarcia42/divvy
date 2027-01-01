@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { LedgerError } from '@divvy/domain'
 import { E2E_MIN_CLIENT } from '@divvy/crypto'
 import type { Sql } from './db.ts'
@@ -58,10 +59,18 @@ export async function putRecord(sql: Sql, groupId: string, recordId: string, rec
 }
 
 export async function listRecords(sql: Sql, groupId: string) {
-  return sql.query<{ record_id: string; record_type: string; epoch: number; version: number; ciphertext: string }>(
-    `select record_id, record_type, epoch, version, ciphertext from e2e_records where group_id = $1`,
+  return sql.query<{ record_id: string; record_type: string; epoch: number; version: number; ciphertext: string; updated_at: string }>(
+    `select record_id, record_type, epoch, version, ciphertext, updated_at from e2e_records where group_id = $1`,
     [groupId],
   )
+}
+
+export function recordStamp(records: { record_id: string; record_type: string; epoch: number; version: number }[]) {
+  const lines = records
+    .map((row) => `${row.record_type}|${row.record_id}|${Number(row.epoch)}|${Number(row.version)}`)
+    .sort()
+    .join('\n')
+  return createHash('sha256').update(lines).digest('hex')
 }
 
 export async function envelopeFor(sql: Sql, groupId: string, userId: string, epoch: number) {

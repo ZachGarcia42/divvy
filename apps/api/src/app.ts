@@ -1,6 +1,7 @@
 import { LedgerError } from '@divvy/domain'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
+import { compress } from 'hono/compress'
 import { createWebDist } from './web.ts'
 import { bodyLimit } from 'hono/body-limit'
 import { createPhotoStore, defaultPhotoDir, PHOTO_MAX_BYTES, type PhotoStore } from './photos.ts'
@@ -302,6 +303,7 @@ export function createApp(sql: Sql, options?: {
     if (!c.res.headers.has('Referrer-Policy')) c.res.headers.set('Referrer-Policy', 'no-referrer')
     if (c.res.headers.get('content-type')?.startsWith('text/html') && !c.res.headers.has('Content-Security-Policy')) c.res.headers.set('Content-Security-Policy', HTML_CSP)
   })
+  app.use('*', compress())
   app.use('*', cors({
     origin: (process.env.CORS_ORIGIN ?? 'http://localhost:5173,http://localhost:8081').split(','),
     credentials: true,
@@ -710,7 +712,15 @@ export function createApp(sql: Sql, options?: {
     const body = await c.req.json()
     return c.json(await repo.createGroup(await actor(c), { ...body, currency: body.currency === undefined ? 'USD' : body.currency, clientVersion: c.req.header('x-divvy-client') }))
   })
-  app.get('/api/groups/:id', async (c) => c.json(await repo.groupDetail(await actor(c), c.req.param('id'), c.req.header('x-divvy-client'))))
+  app.get('/api/groups/:id', async (c) => {
+    const limit = Number(c.req.query('limit'))
+    const page = c.req.query('records') === 'page' && Number.isInteger(limit) && limit > 0 && limit <= 200 ? { limit } : undefined
+    return c.json(await repo.groupDetail(await actor(c), c.req.param('id'), c.req.header('x-divvy-client'), page))
+  })
+  app.post('/api/groups/:id/e2e/balances', async (c) => {
+    requireE2e()
+    return c.json(await repo.saveBalanceSnapshot(await actor(c), c.req.param('id'), await c.req.json()))
+  })
   app.patch('/api/groups/:id', async (c) => {
     const body = await c.req.json()
     return c.json(await repo.updateGroup(await actor(c), c.req.param('id'), body, c.req.header('x-divvy-client') ?? ''))

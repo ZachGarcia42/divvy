@@ -303,4 +303,50 @@ describe('encrypted new groups', () => {
     expect(detail.json.expenses[0].description).toBe('Taxi')
     expect(detail.json.group.encryptionState).toBeUndefined()
   })
+
+  it('compresses JSON, pages encrypted expenses, and stores only a signed balance snapshot', async () => {
+    const { sql, app } = await setup(true)
+    const alex = await user(app, 'alex@example.com')
+    const keys = await setupKeys(alex.call)
+    const groupKey = generateGroupKey()
+    const created = await alex.call('POST', '/api/groups', {
+      currency: 'USD',
+      timezone: 'UTC',
+      encrypted: {
+        nameCiphertext: bytesToBase64(encryptRecord(groupKey, 'group', { name: 'Paged', emoji: null }, recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch: 1, version: 1 }))),
+        envelope: bytesToBase64(sealTo(keys.boxPublic, groupKey)),
+        epoch: 1,
+      },
+    })
+    const groupId = created.json.group.id as string
+    for (let i = 0; i < 3; i++) {
+      const id = `44444444-4444-4444-8444-44444444444${i}`
+      await alex.call('POST', `/api/groups/${groupId}/expenses`, {
+        id,
+        epoch: 1,
+        ciphertext: bytesToBase64(encryptRecord(groupKey, 'expense', { description: SECRET, settlementMinor: 1000 + i }, recordAad({ groupId, recordId: id, type: 'expense', epoch: 1, version: 1 }))),
+      })
+    }
+    const page = await alex.call('GET', `/api/groups/${groupId}?records=page&limit=2`)
+    expect(page.status).toBe(200)
+    expect(page.json.records.filter((row: { type: string }) => row.type === 'expense')).toHaveLength(2)
+    expect(page.json.recordsComplete).toBe(false)
+    expect(JSON.stringify(page.json)).not.toContain(SECRET)
+    const full = await alex.call('GET', `/api/groups/${groupId}`)
+    const saved = await alex.call('POST', `/api/groups/${groupId}/e2e/balances`, {
+      epoch: 1,
+      stamp: full.json.recordStamp,
+      ciphertext: bytesToBase64(encryptRecord(groupKey, 'balance', { stamp: full.json.recordStamp, nets: [], payments: [], spendMinor: 3000 }, recordAad({ groupId, recordId: 'balance', type: 'balance', epoch: 1, version: 1 }))),
+      signature: bytesToBase64(randomBytes(64)),
+    })
+    expect(saved.status).toBe(200)
+    const stored = await sql.query<{ ciphertext: string }>(`select ciphertext from e2e_balance_snapshots where group_id = $1`, [groupId])
+    expect(stored[0]?.ciphertext).not.toContain('3000')
+    const again = await alex.call('GET', `/api/groups/${groupId}?records=page&limit=2`)
+    expect(again.json.balanceSnapshot?.stamp).toBe(full.json.recordStamp)
+    const stale = await alex.call('POST', `/api/groups/${groupId}/e2e/balances`, { epoch: 1, stamp: 'nope', ciphertext: bytesToBase64(randomBytes(40)), signature: bytesToBase64(randomBytes(64)) })
+    expect(stale.status).toBe(409)
+    const zipped = await app.request(`/api/groups/${groupId}`, { headers: { ...alex.headers, 'accept-encoding': 'gzip' } })
+    expect(zipped.headers.get('content-encoding')).toBe('gzip')
+  })
 })

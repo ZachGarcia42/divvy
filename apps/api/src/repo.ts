@@ -71,6 +71,7 @@ import {
   listRecords,
   markGroupEncrypted,
   putRecord,
+  recordStamp,
   type EncryptedCreate,
 } from './e2e-groups.ts'
 
@@ -615,13 +616,13 @@ export class Repo {
     return this.groupDetail(actor, id, input.clientVersion)
   }
 
-  async groupDetail(actor: Actor, groupId: string, clientVersion?: string) {
+  async groupDetail(actor: Actor, groupId: string, clientVersion?: string, page?: { limit: number }) {
     await this.requireMember(actor, groupId)
     const group = await this.mustGroup(groupId)
     const encryption = await groupEncryption(this.sql, groupId)
     if (encryption?.encryption_state === 'encrypted') {
       assertClientCanOpenEncrypted(clientVersion)
-      return this.encryptedGroupDetail(actor, group, encryption)
+      return this.encryptedGroupDetail(actor, group, encryption, page)
     }
     const members = this.labeledMembers(await this.memberRows(groupId))
     const ledger = await this.loadLedger(groupId)
@@ -664,9 +665,20 @@ export class Repo {
     }
   }
 
-  private async encryptedGroupDetail(actor: Actor, group: GroupRow, encryption: { encryption_epoch: number; name_ciphertext: string | null; emoji_ciphertext: string | null }) {
+  private async encryptedGroupDetail(actor: Actor, group: GroupRow, encryption: { encryption_epoch: number; name_ciphertext: string | null; emoji_ciphertext: string | null }, page?: { limit: number }) {
     const members = this.labeledMembers(await this.memberRows(group.id))
     const records = await listRecords(this.sql, group.id)
+    const stamp = recordStamp(records)
+    const expenses = records.filter((row) => row.record_type === 'expense').sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)) || b.record_id.localeCompare(a.record_id))
+    const visible = page
+      ? [...records.filter((row) => row.record_type !== 'expense'), ...expenses.slice(0, page.limit)]
+      : records
+    const snapshot = await this.one<{ epoch: number; stamp: string; ciphertext: string; signature: string; signer_user_id: string; sign_public: string | null }>(
+      `select s.epoch, s.stamp, s.ciphertext, s.signature, s.signer_user_id, i.sign_public
+       from e2e_balance_snapshots s left join e2e_identity_keys i on i.user_id = s.signer_user_id
+       where s.group_id = $1`,
+      [group.id],
+    )
     return {
       group: {
         ...publicGroup(group),
@@ -686,15 +698,39 @@ export class Repo {
       settlements: [],
       categories: [],
       recurrences: [],
-      records: records.map((row) => ({
+      records: visible.map((row) => ({
         id: row.record_id,
         type: row.record_type,
         epoch: Number(row.epoch),
         version: Number(row.version),
         ciphertext: row.ciphertext,
       })),
+      recordStamp: stamp,
+      recordsComplete: visible.length === records.length,
+      balanceSnapshot: snapshot && snapshot.stamp === stamp && Number(snapshot.epoch) === Number(encryption.encryption_epoch) && snapshot.sign_public
+        ? { epoch: Number(snapshot.epoch), stamp: snapshot.stamp, ciphertext: snapshot.ciphertext, signature: snapshot.signature, signerId: snapshot.signer_user_id, signPublic: snapshot.sign_public }
+        : null,
       currency: group.settlement_currency,
     }
+  }
+
+  async saveBalanceSnapshot(actor: Actor, groupId: string, input: { epoch?: number; stamp?: string; ciphertext?: string; signature?: string }) {
+    await this.requireMember(actor, groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state !== 'encrypted') throw new LedgerError('NOT_FOUND', 'Not found')
+    assertCurrentEpoch(Number(encryption.encryption_epoch), input.epoch)
+    const records = await listRecords(this.sql, groupId)
+    const stamp = recordStamp(records)
+    if (input.stamp !== stamp) throw new LedgerError('STALE', 'This group changed. Reload and try again.')
+    const ciphertext = assertCiphertext(input.ciphertext, 'balance')
+    const signature = assertCiphertext(input.signature, 'balance signature')
+    await this.sql.query(
+      `insert into e2e_balance_snapshots (group_id, epoch, stamp, ciphertext, signature, signer_user_id, updated_at)
+       values ($1,$2,$3,$4,$5,$6,$7)
+       on conflict (group_id) do update set epoch = excluded.epoch, stamp = excluded.stamp, ciphertext = excluded.ciphertext, signature = excluded.signature, signer_user_id = excluded.signer_user_id, updated_at = excluded.updated_at`,
+      [groupId, Number(encryption.encryption_epoch), stamp, ciphertext, signature, actor.userId, this.deps.now().toISOString()],
+    )
+    return { ok: true, stamp }
   }
 
   private async encryptedWrite(groupId: string, epoch: unknown) {

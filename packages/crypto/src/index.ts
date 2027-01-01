@@ -22,6 +22,8 @@ export {
   decodeIdentitySecret,
   publicIdentity,
   verifyPublicIdentity,
+  signBytes,
+  verifyBytes,
   wrapIdentity,
   unwrapIdentity,
   safetyNumber,

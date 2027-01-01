@@ -50,7 +50,7 @@ import { createCooldowns, emailError, LAST_EMAIL_KEY, monotonicNow, normalizeEma
 import { parseE2eConfig, type E2eConfig } from './flows/e2e'
 import { EncryptionSetup, EncryptionUnlock, PasskeyManager } from './Encryption'
 import { cachedIdentity } from './e2e/session'
-import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, decryptPhotoBytes, encryptCommentPayload, encryptExpensePayload, encryptPhotoBytes, encryptSettlementPayload, groupKeyOf, newRecordId } from './e2e/groups'
+import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, decryptPhotoBytes, encryptCommentPayload, encryptExpensePayload, encryptPhotoBytes, encryptSettlementPayload, groupKeyOf, newRecordId, openBalanceSnapshot, recordStamp, sealBalanceSnapshot } from './e2e/groups'
 import { encryptedGroupNeedsUpdate, UPDATE_PROMPT } from './flows/e2e'
 
 // expo-secure-store has no web implementation; the web build keeps the session in localStorage.
@@ -695,6 +695,31 @@ function useSectionPages(token: string, open: Record<string, boolean>, enabled: 
   }
 }
 
+async function openEncryptedOrPlain(token: string, groupId: string): Promise<GroupDetail> {
+  const identity = cachedIdentity()
+  const page = await call<GroupDetail & { records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]; recordStamp?: string; recordsComplete?: boolean; balanceSnapshot?: { epoch: number; stamp: string; ciphertext: string; signature: string; signerId: string; signPublic: string } | null; group: GroupDetail['group'] & { encryptionState?: string; encryptionEpoch?: number } }>(token, identity ? `/api/groups/${groupId}?records=page&limit=50` : `/api/groups/${groupId}`)
+  if (encryptedGroupNeedsUpdate(page.group)) throw new Error(UPDATE_PROMPT)
+  if (!identity || page.group.encryptionState !== 'encrypted') return page
+  const snapshot = page.balanceSnapshot
+  const opened = snapshot ? decryptGroupDetail(page as never, identity) : null
+  const balances = snapshot && snapshot.stamp === page.recordStamp ? openBalanceSnapshot(groupId, snapshot) : null
+  if (opened && balances && balances.stamp === page.recordStamp) {
+    void call<typeof page>(token, `/api/groups/${groupId}`).then((full) => {
+      const complete = decryptGroupDetail(full as never, identity)
+      setDetailLater?.(complete)
+    }).catch(() => undefined)
+    return { ...opened, nets: balances.nets, payments: balances.payments, spendMinor: balances.spendMinor }
+  }
+  const full = page.recordsComplete ? page : await call<typeof page>(token, `/api/groups/${groupId}`)
+  const complete = decryptGroupDetail(full as never, identity)
+  const stamp = full.recordStamp ?? await recordStamp(full.records ?? [])
+  const epoch = page.group.encryptionEpoch ?? 1
+  void call(token, `/api/groups/${groupId}/e2e/balances`, { method: 'POST', body: JSON.stringify(sealBalanceSnapshot(identity, groupId, epoch, stamp, complete)) }).catch(() => undefined)
+  return complete
+}
+
+let setDetailLater: ((detail: GroupDetail) => void) | null = null
+
 function encryptedPhoto(groupId: string, group: { encryptionState?: string; encryptionEpoch?: number }, expenseId: string) {
   if (group.encryptionState !== 'encrypted' || !groupKeyOf(groupId)) return undefined
   return (bytes: Uint8Array) => encryptPhotoBytes(groupId, group.encryptionEpoch ?? 1, expenseId, bytes)
@@ -893,13 +918,8 @@ function Ledger({
     }
     let cancelled = false
     setDetail((current) => (current?.group.id === groupId ? current : null))
-    call<GroupDetail>(token, `/api/groups/${groupId}`)
-      .then((next) => {
-        if (cancelled) return
-        if (encryptedGroupNeedsUpdate(next.group as { encryptionState?: string })) { setError(UPDATE_PROMPT); return }
-        const identity = cachedIdentity()
-        setDetail(identity && (next.group as { encryptionState?: string }).encryptionState === 'encrypted' ? decryptGroupDetail(next as never, identity) : next)
-      })
+    setDetailLater = (next) => { if (!cancelled) setDetail(next) }
+    void openEncryptedOrPlain(token, groupId).then((next) => { if (!cancelled) setDetail(next) })
       .catch((reason: Error) => { if (!cancelled) setError(reason.message) })
     return () => { cancelled = true }
   }, [token, groupId, detailTick])
@@ -1201,9 +1221,8 @@ function Ledger({
       setScreen('groups')
       return
     }
-    const next = await call<GroupDetail>(token, `/api/groups/${id}`)
-    const identity = cachedIdentity()
-    setDetail(identity && (next.group as { encryptionState?: string }).encryptionState === 'encrypted' ? decryptGroupDetail(next as never, identity) : next)
+    setDetailLater = setDetail
+    setDetail(await openEncryptedOrPlain(token, id))
   }
 
   const goGroups = () => {

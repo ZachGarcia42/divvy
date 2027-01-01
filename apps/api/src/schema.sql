@@ -358,6 +358,16 @@ create table if not exists e2e_records (
   primary key (group_id, record_id, record_type)
 );
 
+create table if not exists e2e_balance_snapshots (
+  group_id text primary key references groups(id) on delete cascade,
+  epoch integer not null,
+  stamp text not null,
+  ciphertext text not null,
+  signature text not null,
+  signer_user_id text not null references users(id),
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists e2e_device_links (
   id text primary key,
   user_id text not null references users(id),

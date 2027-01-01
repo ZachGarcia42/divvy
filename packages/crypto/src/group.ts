@@ -15,6 +15,7 @@ export type RecordType =
   | 'recurrence'
   | 'category'
   | 'member'
+  | 'balance'
 
 export function generateGroupKey(): Uint8Array {
   return randomBytes(32)

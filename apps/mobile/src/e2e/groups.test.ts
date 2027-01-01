@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { generateIdentity } from '@divvy/crypto'
-import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, encryptCommentPayload, encryptExpensePayload, encryptSettlementPayload, newRecordId, rememberGroupKey } from './groups.ts'
+import { bytesToBase64, generateIdentity } from '@divvy/crypto'
+import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, encryptCommentPayload, encryptExpensePayload, encryptSettlementPayload, newRecordId, openBalanceSnapshot, rememberGroupKey, sealBalanceSnapshot } from './groups.ts'
 
 describe('encrypted group client math', () => {
   it('creates a sealed group and decrypts an expense into client-side balances', () => {
@@ -89,5 +89,22 @@ describe('encrypted group client math', () => {
     expect(detail.comments ?? []).toEqual([])
     expect(decryptComments(detail as never, 'expense-1')[0]).toMatchObject({ id: commentId, body: 'Bring the canoe', targetId: 'expense-1' })
     expect(detail.settlements[0]).toMatchObject({ id: settlementId, minor: 500 })
+  })
+
+  it('opens a signed balance snapshot and rejects a changed signature', () => {
+    const identity = generateIdentity()
+    const created = createEncryptedGroupPayload(identity, 'Cabin', '🏠')
+    const groupId = '11111111-1111-4111-8111-111111111111'
+    rememberGroupKey(groupId, created.groupKey)
+    const detail = decryptGroupDetail({
+      group: { id: groupId, name: 'Encrypted group', encryptionState: 'encrypted', encryptionEpoch: 1, nameCiphertext: created.body.encrypted.nameCiphertext, envelope: created.body.encrypted.envelope, simplify: true },
+      members: [{ id: 'a', name: 'Alex', removed: false }],
+      yourParticipantId: 'a', nets: [], payments: [], expenses: [], settlements: [], currency: 'USD',
+      records: [],
+    }, identity)
+    const sealed = sealBalanceSnapshot(identity, groupId, 1, 'stamp', { ...detail, nets: [{ participantId: 'a', netMinor: 250 }], payments: [], expenses: [{ settlementMinor: 250, kind: 'expense' }] as never })
+    const snapshot = { ...sealed, signerId: 'u1', signPublic: bytesToBase64(identity.signPublic) }
+    expect(openBalanceSnapshot(groupId, snapshot)).toMatchObject({ stamp: 'stamp', spendMinor: 250 })
+    expect(openBalanceSnapshot(groupId, { ...snapshot, signature: bytesToBase64(identity.boxPublic) })).toBeNull()
   })
 })

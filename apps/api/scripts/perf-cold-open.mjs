@@ -2,11 +2,14 @@
 /**
  * Cold-open timing for an encrypted group in headless Chrome.
  * Usage:
- *   DIVVY_PERF_URL=http://127.0.0.1:8792 node apps/api/scripts/perf-cold-open.mjs
- * Prepares one encrypted 1,000-expense, 50-member group, then opens it 5 times
- * in fresh browser contexts and prints median and p95. Does not print secrets.
+ *   DIVVY_PERF_URL=http://127.0.0.1:8792 npx tsx apps/api/scripts/perf-cold-open.mjs
+ * Existing group:
+ *   DIVVY_PERF_URL=https://divvy-scratch.mooo.com DIVVY_PERF_GROUP_ID=... DIVVY_PERF_TOKEN=... DIVVY_PERF_RECOVERY=... npx tsx apps/api/scripts/perf-cold-open.mjs
+ * Opens the group 5 times in fresh browser contexts and prints median and p95.
+ * Does not print the token, recovery code, or response bodies.
  */
 import http from 'node:http'
+import https from 'node:https'
 import { chromium } from 'playwright'
 
 const base = process.env.DIVVY_PERF_URL ?? 'http://127.0.0.1:8792'
@@ -19,7 +22,8 @@ function call(path, { method = 'GET', token, body } = {}) {
   const url = new URL(path, base)
   const payload = body === undefined ? undefined : JSON.stringify(body)
   return new Promise((resolve, reject) => {
-    const req = http.request(url, {
+    const lib = url.protocol === 'https:' ? https : http
+  const req = lib.request(url, {
       method,
       headers: {
         'content-type': 'application/json',
@@ -52,15 +56,27 @@ function uuid() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+const existingGroup = process.env.DIVVY_PERF_GROUP_ID
+const existingToken = process.env.DIVVY_PERF_TOKEN
+const existingRecovery = process.env.DIVVY_PERF_RECOVERY
+if (existingGroup && (!existingToken || !existingRecovery)) {
+  console.error('Existing-group mode needs DIVVY_PERF_GROUP_ID, DIVVY_PERF_TOKEN, and DIVVY_PERF_RECOVERY.')
+  process.exit(1)
+}
+
+let token = existingToken ?? ''
+let recovery = existingRecovery ?? ''
+let groupId = existingGroup ?? ''
+if (!existingGroup) {
 const email = `perf-${Date.now()}@example.com`
 const started = await call('/api/auth/magic-link', { method: 'POST', body: { email } })
 const session = typeof started.devToken === 'string'
   ? await call('/api/auth/verify', { method: 'POST', body: { token: started.devToken } })
   : await call('/api/auth/verify-code', { method: 'POST', body: { email, code: started.devCode } })
-const token = session.token
+token = session.token
 const crypto = await import('../../../packages/crypto/src/index.ts')
 const keys = crypto.generateIdentity()
-const recovery = crypto.generateRecoveryCode()
+recovery = crypto.generateRecoveryCode()
 const salt = crypto.randomBytes(16)
 await call('/api/e2e/identity', { method: 'POST', token, body: crypto.publicIdentity(keys) })
 await call('/api/e2e/recovery', { method: 'POST', token, body: { salt: crypto.bytesToBase64(salt), wrappedBlob: crypto.bytesToBase64(crypto.wrapIdentity(keys, crypto.wrappingKeyFromRecovery(recovery, salt))) } })
@@ -78,7 +94,7 @@ const created = await call('/api/groups', {
     },
   },
 })
-const groupId = created.group.id
+groupId = created.group.id
 const ids = [created.members[0].id]
 for (let i = 1; i < 50; i++) {
   const name = `Member ${i}`
@@ -115,6 +131,7 @@ for (let i = 0; i < 1000; i++) {
     },
   })
 }
+}
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/local/bin/google-chrome', headless: true })
 const times = []
@@ -137,7 +154,7 @@ for (let run = 0; run < 5; run++) {
   const openAt = Date.now()
   await group.click()
   await page.getByTestId('group-balance').waitFor({ timeout: 30000 })
-  await page.getByText('Perf expense').first().waitFor({ timeout: 30000 })
+  await page.locator('[data-testid^="expense-"]').first().waitFor({ timeout: 30000 })
   times.push(Date.now() - openAt)
   void start
   await context.close()
