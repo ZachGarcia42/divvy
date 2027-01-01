@@ -44,6 +44,11 @@ export type GroupDetail = {
   expenses: Expense[]
   settlements: Settlement[]
   currency: string
+  comments?: { id: string; body: string; targetId?: string }[]
+  spendMinor?: number
+  balancesPending?: boolean
+  settleReady?: boolean
+  ledgerCursor?: string
 }
 
 /** A receipt photo on an expense (the picture itself is fetched separately, with the sign-in token). */

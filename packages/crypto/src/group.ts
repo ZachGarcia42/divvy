@@ -15,13 +15,25 @@ export type RecordType =
   | 'recurrence'
   | 'category'
   | 'member'
+  | 'balance'
 
 export function generateGroupKey(): Uint8Array {
   return randomBytes(32)
 }
 
+const recordKeys = new WeakMap<Uint8Array, Map<RecordType, Uint8Array>>()
+
 export function recordKey(groupKey: Uint8Array, type: RecordType): Uint8Array {
-  return hkdf(sha256, groupKey, undefined, utf8(`divvy-record-${type}-v1`), 32)
+  let byType = recordKeys.get(groupKey)
+  if (!byType) {
+    byType = new Map()
+    recordKeys.set(groupKey, byType)
+  }
+  const cached = byType.get(type)
+  if (cached) return cached
+  const derived = hkdf(sha256, groupKey, undefined, utf8(`divvy-record-${type}-v1`), 32)
+  byType.set(type, derived)
+  return derived
 }
 
 export function recordAad(input: {

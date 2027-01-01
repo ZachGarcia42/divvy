@@ -162,13 +162,14 @@ async function bodyOf(photo: PickedPhoto, fetchImpl: FetchLike): Promise<Blob> {
 }
 
 /** Sends the photo as raw bytes (PUT, no JSON wrapper). Throws an Error with .code on failure. */
-export async function uploadReceipt(api: PhotoApi, groupId: string, expenseId: string, photo: PickedPhoto): Promise<PhotoInfo> {
+export async function uploadReceipt(api: PhotoApi, groupId: string, expenseId: string, photo: PickedPhoto, encrypt?: (bytes: Uint8Array) => Uint8Array): Promise<PhotoInfo> {
   const doFetch = api.fetchImpl ?? fetch
-  const body = await bodyOf(photo, doFetch)
-  if (body.size > PHOTO_MAX_BYTES) throw Object.assign(new Error(MESSAGES.PHOTO_TOO_LARGE), { code: 'PHOTO_TOO_LARGE' })
+  const plain = await bodyOf(photo, doFetch)
+  if (plain.size > PHOTO_MAX_BYTES) throw Object.assign(new Error(MESSAGES.PHOTO_TOO_LARGE), { code: 'PHOTO_TOO_LARGE' })
+  const body = encrypt ? new Blob([encrypt(new Uint8Array(await plain.arrayBuffer())) as unknown as Blob]) : plain
   let response: Response
   try {
-    response = await doFetch(`${api.base}${receiptPath(groupId, expenseId)}`, { method: 'PUT', headers: headersOf(api, { 'content-type': 'image/jpeg' }), body })
+    response = await doFetch(`${api.base}${receiptPath(groupId, expenseId)}`, { method: 'PUT', headers: headersOf(api, { 'content-type': encrypt ? 'application/octet-stream' : 'image/jpeg' }), body })
   } catch {
     throw Object.assign(new Error(MESSAGES.NETWORK), { code: 'NETWORK' })
   }
@@ -188,10 +189,10 @@ export async function deleteReceipt(api: PhotoApi, groupId: string, expenseId: s
 }
 
 /** Where the picture comes from, and the headers it needs (the server serves photos only to signed-in members). */
-export type ReceiptSource = { kind: 'remote'; url: string; headers: Record<string, string>; key: string } | { kind: 'local'; uri: string }
+export type ReceiptSource = { kind: 'remote'; url: string; headers: Record<string, string>; key: string; decrypt?: (bytes: Uint8Array) => Uint8Array } | { kind: 'local'; uri: string }
 
-export function remoteSource(api: PhotoApi, groupId: string, expenseId: string, info: PhotoInfo): ReceiptSource {
-  return { kind: 'remote', url: `${api.base}${receiptPath(groupId, expenseId)}?v=${info.id}`, headers: headersOf(api), key: info.id }
+export function remoteSource(api: PhotoApi, groupId: string, expenseId: string, info: PhotoInfo, decrypt?: (bytes: Uint8Array) => Uint8Array): ReceiptSource {
+  return { kind: 'remote', url: `${api.base}${receiptPath(groupId, expenseId)}?v=${info.id}`, headers: headersOf(api), key: info.id, decrypt }
 }
 
 /** One toast for the save-then-photo sequence. */

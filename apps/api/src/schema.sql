@@ -299,19 +299,6 @@ create table if not exists expense_photos (
   created_at timestamptz not null default now()
 );
 
--- Account deletion: tombstone timestamps. Additive; existing rows stay null (live accounts).
-alter table users add column if not exists deleted_at timestamptz;
-alter table participants add column if not exists deleted_at timestamptz;
--- Who caused a notification, and the ids needed to rewrite only that person's slot later.
-alter table notifications add column if not exists actor_participant_id text;
-alter table notifications add column if not exists payload text;
-
--- Payment links: each person's own Venmo / PayPal.me / Cash App / Zelle names (nullable, validated by the API).
-alter table users add column if not exists venmo_handle text;
-alter table users add column if not exists paypal_handle text;
-alter table users add column if not exists cashapp_handle text;
-alter table users add column if not exists zelle_handle text;
-
 -- End-to-end encryption key storage. Additive: unused while E2E_ENCRYPTION is off.
 -- The server stores wrapped blobs and public keys only. Private keys and PRF output never arrive.
 create table if not exists e2e_identity_keys (
@@ -345,6 +332,42 @@ create table if not exists e2e_key_wraps (
 );
 create index if not exists e2e_key_wraps_user on e2e_key_wraps (user_id);
 
+alter table groups add column if not exists encryption_state text not null default 'plaintext';
+alter table groups add column if not exists encryption_epoch integer not null default 0;
+alter table groups add column if not exists name_ciphertext text;
+alter table groups add column if not exists emoji_ciphertext text;
+alter table participants alter column display_name drop not null;
+
+create table if not exists e2e_group_envelopes (
+  group_id text not null references groups(id) on delete cascade,
+  epoch integer not null,
+  user_id text not null references users(id),
+  sealed_key text not null,
+  created_at timestamptz not null default now(),
+  primary key (group_id, epoch, user_id)
+);
+
+create table if not exists e2e_records (
+  group_id text not null references groups(id) on delete cascade,
+  record_id text not null,
+  record_type text not null,
+  epoch integer not null,
+  version integer not null default 1,
+  ciphertext text not null,
+  updated_at timestamptz not null default now(),
+  primary key (group_id, record_id, record_type)
+);
+
+create table if not exists e2e_balance_snapshots (
+  group_id text primary key references groups(id) on delete cascade,
+  epoch integer not null,
+  stamp text not null,
+  ciphertext text not null,
+  signature text not null,
+  signer_user_id text not null references users(id),
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists e2e_device_links (
   id text primary key,
   user_id text not null references users(id),
@@ -353,3 +376,16 @@ create table if not exists e2e_device_links (
   sealed_blob text,
   expires_at timestamptz not null
 );
+
+-- Account deletion: tombstone timestamps. Additive; existing rows stay null (live accounts).
+alter table users add column if not exists deleted_at timestamptz;
+alter table participants add column if not exists deleted_at timestamptz;
+-- Who caused a notification, and the ids needed to rewrite only that person's slot later.
+alter table notifications add column if not exists actor_participant_id text;
+alter table notifications add column if not exists payload text;
+
+-- Payment links: each person's own Venmo / PayPal.me / Cash App / Zelle names (nullable, validated by the API).
+alter table users add column if not exists venmo_handle text;
+alter table users add column if not exists paypal_handle text;
+alter table users add column if not exists cashapp_handle text;
+alter table users add column if not exists zelle_handle text;

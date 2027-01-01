@@ -1,6 +1,7 @@
 import { LedgerError } from '@divvy/domain'
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
+import { compress } from 'hono/compress'
 import { createWebDist } from './web.ts'
 import { bodyLimit } from 'hono/body-limit'
 import { createPhotoStore, defaultPhotoDir, PHOTO_MAX_BYTES, type PhotoStore } from './photos.ts'
@@ -290,8 +291,9 @@ export function createApp(sql: Sql, options?: {
     rateFor: async (from, to, date) => (await quote(from, to, date)).rate,
     quote,
     webOrigin,
-    photos: options?.photoStore ?? createPhotoStore(options?.photoDir ?? defaultPhotoDir()),
-  })
+      photos: options?.photoStore ?? createPhotoStore(options?.photoDir ?? defaultPhotoDir()),
+      e2e: e2eOn,
+    })
   const app = new Hono()
   app.use('*', async (c, next) => {
     await next()
@@ -301,10 +303,11 @@ export function createApp(sql: Sql, options?: {
     if (!c.res.headers.has('Referrer-Policy')) c.res.headers.set('Referrer-Policy', 'no-referrer')
     if (c.res.headers.get('content-type')?.startsWith('text/html') && !c.res.headers.has('Content-Security-Policy')) c.res.headers.set('Content-Security-Policy', HTML_CSP)
   })
+  app.use('*', compress())
   app.use('*', cors({
     origin: (process.env.CORS_ORIGIN ?? 'http://localhost:5173,http://localhost:8081').split(','),
     credentials: true,
-    allowHeaders: ['content-type', 'authorization', 'x-admin-token', 'x-divvy-platform'],
+    allowHeaders: ['content-type', 'authorization', 'x-admin-token', 'x-divvy-platform', 'x-divvy-client'],
   }))
   app.onError((error, c) => {
     if (error instanceof CodeError) {
@@ -323,7 +326,8 @@ export function createApp(sql: Sql, options?: {
         : error.code === 'APPLE_CONFIRMATION_REQUIRED' ? 400
         : error.code === 'APPLE_REVOKE_FAILED' ? 502
         : error.code === 'NOT_FOUND' ? 404
-        : error.code === 'STALE' || error.code === 'EMAIL_IN_USE' ? 409
+        : error.code === 'STALE' || error.code === 'STALE_EPOCH' || error.code === 'STALE_LEDGER' || error.code === 'EMAIL_IN_USE' ? 409
+        : error.code === 'UPDATE_REQUIRED' ? 426
         : error.code === 'RATE_LIMITED' ? 429
         : error.code === 'ARCHIVED' ? 410
         : error.code === 'PHOTO_TOO_LARGE' ? 413
@@ -706,12 +710,29 @@ export function createApp(sql: Sql, options?: {
   app.get('/api/home', async (c) => c.json(await repo.home(await actor(c))))
   app.post('/api/groups', async (c) => {
     const body = await c.req.json()
-    return c.json(await repo.createGroup(await actor(c), { ...body, currency: body.currency === undefined ? 'USD' : body.currency }))
+    return c.json(await repo.createGroup(await actor(c), { ...body, currency: body.currency === undefined ? 'USD' : body.currency, clientVersion: c.req.header('x-divvy-client') }))
   })
-  app.get('/api/groups/:id', async (c) => c.json(await repo.groupDetail(await actor(c), c.req.param('id'))))
+  app.get('/api/groups/:id', async (c) => {
+    const limit = Number(c.req.query('limit'))
+    const page = c.req.query('records') === 'page' && Number.isInteger(limit) && limit > 0 && limit <= 200 ? { limit } : undefined
+    return c.json(await repo.groupDetail(await actor(c), c.req.param('id'), c.req.header('x-divvy-client'), page))
+  })
+  app.post('/api/groups/:id/e2e/balances', async (c) => {
+    requireE2e()
+    return c.json(await repo.saveBalanceSnapshot(await actor(c), c.req.param('id'), await c.req.json()))
+  })
+  app.get('/api/groups/:id/e2e/sync', async (c) => {
+    requireE2e()
+    return c.json(await repo.syncEncryptedGroup(await actor(c), c.req.param('id'), { stamp: c.req.query('stamp'), epoch: c.req.query('epoch'), since: c.req.query('since') }))
+  })
+  app.get('/api/groups/:id/e2e/records', async (c) => {
+    requireE2e()
+    const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') ?? 50) || 50))
+    return c.json(await repo.pageEncryptedRecords(await actor(c), c.req.param('id'), c.req.query('cursor') ?? null, limit))
+  })
   app.patch('/api/groups/:id', async (c) => {
     const body = await c.req.json()
-    return c.json(await repo.updateGroup(await actor(c), c.req.param('id'), body))
+    return c.json(await repo.updateGroup(await actor(c), c.req.param('id'), body, c.req.header('x-divvy-client') ?? ''))
   })
   app.post('/api/groups/:id/archive', async (c) => c.json(await repo.archive(await actor(c), c.req.param('id'), true)))
   app.post('/api/groups/:id/unarchive', async (c) => c.json(await repo.archive(await actor(c), c.req.param('id'), false)))
@@ -730,9 +751,9 @@ export function createApp(sql: Sql, options?: {
     await repo.removeMember(await actor(c), c.req.param('id'), c.req.param('participantId'))
     return c.json({ ok: true })
   })
-  app.post('/api/groups/:id/categories', async (c) => c.json(await repo.createCategory(await actor(c), c.req.param('id'), (await c.req.json<{ label: string }>()).label)))
+  app.post('/api/groups/:id/categories', async (c) => c.json(await repo.createCategory(await actor(c), c.req.param('id'), await c.req.json())))
   app.patch('/api/groups/:id/categories/:categoryId', async (c) => {
-    await repo.renameCategory(await actor(c), c.req.param('id'), c.req.param('categoryId'), (await c.req.json<{ label: string }>()).label)
+    await repo.renameCategory(await actor(c), c.req.param('id'), c.req.param('categoryId'), await c.req.json())
     return c.json({ ok: true })
   })
   app.delete('/api/groups/:id/categories/:categoryId', async (c) => {
@@ -826,7 +847,7 @@ export function createApp(sql: Sql, options?: {
   app.post('/api/groups/:id/comments', async (c) => {
     const body = await readBody(c)
     if (!body) throw new LedgerError('BAD_COMMENT', 'Send a JSON object')
-    return c.json(await repo.addComment(await actor(c), c.req.param('id'), body.targetType, body.targetId, body.body))
+    return c.json(await repo.addComment(await actor(c), c.req.param('id'), body.targetType, body.targetId, body.body, { epoch: typeof body.epoch === 'number' ? body.epoch : undefined, ciphertext: typeof body.ciphertext === 'string' ? body.ciphertext : undefined, id: typeof body.id === 'string' ? body.id : undefined }))
   })
   app.delete('/api/groups/:id/comments/:commentId', async (c) => {
     await repo.deleteComment(await actor(c), c.req.param('id'), c.req.param('commentId'))

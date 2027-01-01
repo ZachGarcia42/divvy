@@ -323,6 +323,13 @@ export function datedLine(entry: FeedEntry, todayIso?: string, offsetMinutes?: n
   return `Dated ${weekdayMonthDay(date)}${year}`
 }
 
+/** Encrypted settlements are stored with a zero placeholder. Fill the real amount from the decrypted settlement. */
+export function fillSettlementAmount(entry: FeedEntry, settlements: { id: string; minor: number }[]): FeedEntry {
+  if (!entry.kind.startsWith('settlement.') || entry.amountMinor) return entry
+  const found = settlements.find((row) => row.id === entry.target.id)
+  return found ? { ...entry, amountMinor: found.minor } : entry
+}
+
 export function feedRow(entry: FeedEntry, youId: string | null, opts: { showGroup: boolean; showDay?: boolean; offsetMinutes?: number; today?: string }): FeedRow {
   const tone = feedTone(entry)
   const title = feedSentence(entry, youId)

@@ -1,5 +1,5 @@
 import * as Clipboard from 'expo-clipboard'
-import { formatMoney, payOpening, splitFromStored } from '@divvy/domain'
+import { computeShares, formatMoney, payOpening, splitFromStored } from '@divvy/domain'
 import { editConflict } from './flows/errors'
 import { joinedFeedback } from './flows/composer'
 import { draftFromSpec, majorString } from './flows/split'
@@ -49,7 +49,10 @@ import { nameAskedKey, shouldAskName } from './flows/names'
 import { createCooldowns, emailError, LAST_EMAIL_KEY, monotonicNow, normalizeEmail, sendErrorMessage, verifyFailure, signInBack, signInStage } from './flows/signin'
 import { parseE2eConfig, type E2eConfig } from './flows/e2e'
 import { EncryptionSetup, EncryptionUnlock, PasskeyManager } from './Encryption'
-import { cachedIdentity } from './e2e/session'
+import { cachedIdentity, rememberIdentity } from './e2e/session'
+import { clearGroupCache, dropGroupCache, lockGroupCache, peekGroupCache, readGroupCache, unlockGroupCache, writeGroupCache } from './e2e/cache'
+import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, decryptPhotoBytes, encryptCommentPayload, encryptExpensePayload, encryptPhotoBytes, encryptSettlementPayload, groupKeyOf, newRecordId, openBalanceSnapshot, recordStamp, sealBalanceSnapshot } from './e2e/groups'
+import { encryptedGroupNeedsUpdate, UPDATE_PROMPT } from './flows/e2e'
 
 // expo-secure-store has no web implementation; the web build keeps the session in localStorage.
 const webStorage = (globalThis as unknown as { localStorage?: { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void } }).localStorage
@@ -246,15 +249,15 @@ function AppScreens() {
       key={token}
       // A screen that throws must not reopen at the next launch (that turned one bad render into a crash loop).
       onError={() => { AsyncStorage.removeItem(LAST_GROUP_KEY).catch(() => undefined) }}
-      onSignOut={() => { forgetInvite(); setToken(null) }}
+      onSignOut={() => { forgetInvite(); rememberIdentity(null); lockGroupCache(); void clearGroupCache(); setToken(null) }}
     >
       <SignedIn
         token={token}
         inviteToken={inviteToken}
         onInviteHandled={forgetInvite}
-        onSignedOut={() => { forgetInvite(); setToken(null) }}
-        onAccountDeleted={() => { forgetInvite(); setDeletedToast(true); setToken(null) }}
-        onSessionExpired={() => setToken(null)}
+        onSignedOut={() => { forgetInvite(); rememberIdentity(null); lockGroupCache(); void clearGroupCache(); setToken(null) }}
+        onAccountDeleted={() => { forgetInvite(); rememberIdentity(null); lockGroupCache(); void clearGroupCache(); setDeletedToast(true); setToken(null) }}
+        onSessionExpired={() => { rememberIdentity(null); lockGroupCache(); void clearGroupCache(); setToken(null) }}
       />
     </ErrorBoundary>
   )
@@ -693,6 +696,90 @@ function useSectionPages(token: string, open: Record<string, boolean>, enabled: 
   }
 }
 
+async function openEncryptedOrPlain(token: string, groupId: string): Promise<GroupDetail> {
+  const identity = cachedIdentity()
+  const started = performance.now()
+  const page = await call<GroupDetail & { records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]; recordStamp?: string; recordsComplete?: boolean; balanceSnapshot?: { epoch: number; stamp: string; ciphertext: string; signature: string; signerId: string; signPublic: string } | null; group: GroupDetail['group'] & { encryptionState?: string; encryptionEpoch?: number } }>(token, identity ? `/api/groups/${groupId}?records=page&limit=50` : `/api/groups/${groupId}`)
+  if (encryptedGroupNeedsUpdate(page.group)) throw new Error(UPDATE_PROMPT)
+  if (!identity || page.group.encryptionState !== 'encrypted') return page
+  const networkMs = Math.round(performance.now() - started)
+  const decryptAt = performance.now()
+  const opened = decryptGroupDetail(page as never, identity)
+  const snapshot = page.balanceSnapshot
+  const balances = snapshot && snapshot.stamp === page.recordStamp ? openBalanceSnapshot(groupId, snapshot) : null
+  const decryptMs = Math.round(performance.now() - decryptAt)
+  const snapshotState = balances && balances.stamp === page.recordStamp ? 'hit' : 'miss'
+  const mark = (extra: Record<string, unknown>) => {
+    const host = globalThis as { __divvyOpen?: Record<string, unknown> }
+    host.__divvyOpen = { networkMs, decryptMs, snapshot: snapshotState, records: page.records?.length ?? 0, complete: Boolean(page.recordsComplete), ...extra }
+  }
+  mark({ renderMs: null, balanceMs: snapshotState === 'hit' ? decryptMs : null })
+  const finish = () => {
+    void (async () => {
+      const records = [...(page.records ?? [])]
+      let cursor: string | null = null
+      for (let pageNo = 0; pageNo < 40; pageNo++) {
+        const next: { records: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]; nextCursor: string | null } = await call(token, `/api/groups/${groupId}/e2e/records?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`)
+        records.push(...next.records.filter((row) => !records.some((seen) => seen.id === row.id && seen.type === row.type)))
+        cursor = next.nextCursor
+        if (!cursor) break
+      }
+      const complete = { ...decryptGroupDetail({ ...page, records, recordsComplete: true } as never, identity), settleReady: true, ledgerCursor: page.recordStamp }
+      setDetailLater?.(complete)
+      const stamp = page.recordStamp ?? await recordStamp(records)
+      if (snapshotState === 'miss') {
+        void call(token, `/api/groups/${groupId}/e2e/balances`, { method: 'POST', body: JSON.stringify(sealBalanceSnapshot(identity, groupId, page.group.encryptionEpoch ?? 1, stamp, complete)) }).catch(() => undefined)
+      }
+      void writeGroupCache(groupId, { epoch: page.group.encryptionEpoch ?? 1, stamp, since: new Date().toISOString(), detail: { ...complete, expenses: complete.expenses.slice(0, 50) } })
+      mark({ balanceMs: Math.round(performance.now() - started), settleMs: Math.round(performance.now() - started), verified: true })
+    })().catch(() => undefined)
+  }
+  const raf = globalThis.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0))
+  raf(() => {
+    const idle = (globalThis as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 0))
+    idle(finish)
+  })
+  const shown = balances && balances.stamp === page.recordStamp
+    ? { ...opened, nets: balances.nets, payments: [], spendMinor: balances.spendMinor, settleReady: false }
+    : { ...opened, payments: [], balancesPending: true, settleReady: false }
+  void writeGroupCache(groupId, { epoch: page.group.encryptionEpoch ?? 1, stamp: page.recordStamp ?? '', since: new Date().toISOString(), detail: shown })
+  return shown
+}
+
+let setDetailLater: ((detail: GroupDetail) => void) | null = null
+
+function encryptedPhoto(groupId: string, group: { encryptionState?: string; encryptionEpoch?: number }, expenseId: string) {
+  if (group.encryptionState !== 'encrypted' || !groupKeyOf(groupId)) return undefined
+  return (bytes: Uint8Array) => encryptPhotoBytes(groupId, group.encryptionEpoch ?? 1, expenseId, bytes)
+}
+
+function encryptedPhotoDecrypt(groupId: string, group: { encryptionState?: string; encryptionEpoch?: number } | undefined, expenseId: string) {
+  if (!group || group.encryptionState !== 'encrypted' || !groupKeyOf(groupId)) return undefined
+  return (bytes: Uint8Array) => decryptPhotoBytes(groupId, group.encryptionEpoch ?? 1, expenseId, bytes)
+}
+
+function ExpenseComments({ detail, expenseId, token, onPosted }: { detail: GroupDetail; expenseId: string; token: string; onPosted: () => void }) {
+  const [text, setText] = useState('')
+  const encrypted = (detail.group as { encryptionState?: string; encryptionEpoch?: number }).encryptionState === 'encrypted'
+  const comments = encrypted ? decryptComments(detail as never, expenseId) : (detail.comments ?? []).filter((comment) => !comment.targetId || comment.targetId === expenseId)
+  return (
+    <View style={{ padding: 16, gap: 8 }} testID="expense-comments">
+      <Text style={{ fontWeight: '700' }}>Comments</Text>
+      {comments.map((comment) => <Text key={comment.id}>{comment.body}</Text>)}
+      <TextInput value={text} onChangeText={setText} placeholder="Add a comment" testID="expense-comment-input" />
+      <Pressable testID="expense-comment-send" onPress={() => {
+        const body = text.trim()
+        if (!body) return
+        const recordId = newRecordId()
+        const payload = encrypted
+          ? { ...encryptCommentPayload(detail.group.id, (detail.group as { encryptionEpoch?: number }).encryptionEpoch ?? 1, recordId, body, expenseId), targetType: 'expense', targetId: expenseId }
+          : { targetType: 'expense', targetId: expenseId, body }
+        void call(token, `/api/groups/${detail.group.id}/comments`, { method: 'POST', body: JSON.stringify(payload) }).then(() => { setText(''); onPosted() })
+      }}><Text>Post comment</Text></Pressable>
+    </View>
+  )
+}
+
 function Ledger({
   token,
   inviteToken,
@@ -859,8 +946,41 @@ function Ledger({
     }
     let cancelled = false
     setDetail((current) => (current?.group.id === groupId ? current : null))
-    call<GroupDetail>(token, `/api/groups/${groupId}`)
-      .then((next) => { if (!cancelled) setDetail(next) })
+    setDetailLater = (next) => { if (!cancelled) setDetail(next) }
+    void (async () => {
+      const identity = cachedIdentity()
+      if (identity) unlockGroupCache(identity)
+      const cached = identity ? (peekGroupCache(groupId) ?? await readGroupCache(groupId)) : null
+      if (cached && !cancelled) {
+        setDetail({ ...cached.detail, payments: [], settleReady: false })
+        const host = globalThis as { __divvyOpen?: Record<string, unknown> }
+        host.__divvyOpen = { networkMs: 0, decryptMs: 0, snapshot: 'cache', records: cached.detail.expenses.length, complete: false, renderMs: 0, balanceMs: 0 }
+        const raf = globalThis.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0))
+        raf(() => raf(() => {
+          const idle = (globalThis as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 0))
+          idle(() => {
+            void call<{ unchanged: boolean; stamp: string; epoch: number; since?: string; records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]; balanceSnapshot?: { epoch: number; stamp: string; ciphertext: string; signature: string; signerId: string; signPublic: string } | null }>(token, `/api/groups/${groupId}/e2e/sync?stamp=${encodeURIComponent(cached.stamp)}&epoch=${cached.epoch}&since=${encodeURIComponent(cached.since)}`).then((sync) => {
+              if (cancelled) return
+              if (sync.epoch !== cached.epoch) {
+                void dropGroupCache(groupId)
+                setDetailTick((n) => n + 1)
+                return
+              }
+              if (sync.unchanged) {
+                setDetail({ ...cached.detail, settleReady: true, ledgerCursor: cached.stamp })
+                const host = globalThis as { __divvyOpen?: Record<string, unknown> }
+                host.__divvyOpen = { ...(host.__divvyOpen ?? {}), settleMs: 0, verified: true }
+                return
+              }
+              void openEncryptedOrPlain(token, groupId).then((next) => { if (!cancelled) setDetail(next) })
+            }).catch(() => undefined)
+          })
+        }))
+        return
+      }
+      const next = await openEncryptedOrPlain(token, groupId)
+      if (!cancelled) setDetail(next)
+    })()
       .catch((reason: Error) => { if (!cancelled) setError(reason.message) })
     return () => { cancelled = true }
   }, [token, groupId, detailTick])
@@ -1162,7 +1282,8 @@ function Ledger({
       setScreen('groups')
       return
     }
-    setDetail(await call<GroupDetail>(token, `/api/groups/${id}`))
+    setDetailLater = setDetail
+    setDetail(await openEncryptedOrPlain(token, id))
   }
 
   const goGroups = () => {
@@ -1181,6 +1302,8 @@ function Ledger({
     setExpenseId(null)
     setGroupId(id)
     setScreen('group')
+    const cached = peekGroupCache(id)
+    if (cached) setDetail(cached.detail)
     setDetailTick((n) => n + 1)
   }
 
@@ -1195,7 +1318,7 @@ function Ledger({
 
   // Add or edit: the sheet reports a valid split; the server re-validates and has the last word.
   const photoApi: PhotoApi = { base: API, token, platform: Platform.OS }
-  const receiptSource = photo && groupId && expenseId ? remoteSource(photoApi, groupId, expenseId, photo) : null
+  const receiptSource = photo && groupId && expenseId ? remoteSource(photoApi, groupId, expenseId, photo, encryptedPhotoDecrypt(groupId, detail?.group as { encryptionState?: string; encryptionEpoch?: number } | undefined, expenseId)) : null
 
   async function saveExpense(value: SheetSave, editing: Expense | null) {
     if (!detail) return
@@ -1210,9 +1333,20 @@ function Ledger({
       ...(value.date ? { date: value.date } : {}),
     }
     let createdId: string | null = null
+    const encryptedGroup = (detail.group as { encryptionState?: string; encryptionEpoch?: number }).encryptionState === 'encrypted'
+    const shares = value.spec ? computeShares(value.minor, value.spec).map((share) => ({ participantId: share.participantId, minor: share.minor })) : []
     if (editing) {
       try {
-        await call(token, `/api/groups/${detail.group.id}/expenses/${editing.id}`, { method: 'PATCH', body: JSON.stringify({ ...payload, version: editing.version }) })
+        const editBody = encryptedGroup
+          ? encryptExpensePayload(detail.group.id, (detail.group as { encryptionEpoch?: number }).encryptionEpoch ?? 1, editing.id, {
+            ...payload,
+            date: value.date ?? editing.date ?? today,
+            settlementMinor: value.minor,
+            payers: [{ participantId: value.payerId, name: detail.members.find((member) => member.id === value.payerId)?.name ?? '', minor: value.minor }],
+            shares,
+          }, (editing.version ?? 1) + 1)
+          : { ...payload, version: editing.version }
+        await call(token, `/api/groups/${detail.group.id}/expenses/${editing.id}`, { method: 'PATCH', body: JSON.stringify(editBody) })
         setHistoryTick((n) => n + 1) // the edit is saved: fetch History now, in parallel with the group refresh below
       } catch (reason) {
         const conflict = editConflict(reason)
@@ -1221,7 +1355,18 @@ function Ledger({
         throw reason
       }
     } else {
-      createdId = (await call<{ id?: string }>(token, `/api/groups/${detail.group.id}/expenses`, { method: 'POST', body: JSON.stringify(payload) })).id ?? null
+      const encrypted = (detail.group as { encryptionState?: string; encryptionEpoch?: number }).encryptionState === 'encrypted'
+      const recordId = encrypted ? newRecordId() : undefined
+      const body = encrypted
+        ? encryptExpensePayload(detail.group.id, (detail.group as { encryptionEpoch?: number }).encryptionEpoch ?? 1, recordId!, {
+          ...payload,
+          date: value.date ?? today,
+          settlementMinor: value.minor,
+          payers: [{ participantId: value.payerId, name: detail.members.find((member) => member.id === value.payerId)?.name ?? '', minor: value.minor }],
+          shares,
+        })
+        : payload
+      createdId = (await call<{ id?: string }>(token, `/api/groups/${detail.group.id}/expenses`, { method: 'POST', body: JSON.stringify(body) })).id ?? recordId ?? null
     }
     // The expense is saved; now its receipt. A photo problem never loses the expense.
     let photoProblem: unknown = null
@@ -1230,7 +1375,7 @@ function Ledger({
     if (plan !== 'none' && targetId) {
       try {
         if (plan === 'upload' && value.photo.kind === 'set') {
-          const saved = await uploadReceipt(photoApi, detail.group.id, targetId, value.photo.photo)
+          const saved = await uploadReceipt(photoApi, detail.group.id, targetId, value.photo.photo, encryptedPhoto(detail.group.id, detail.group as { encryptionState?: string; encryptionEpoch?: number }, targetId))
           if (editing) setPhoto(saved)
         } else {
           await deleteReceipt(photoApi, detail.group.id, targetId)
@@ -1253,7 +1398,7 @@ function Ledger({
     setPhotoBusy(true)
     setPhotoError(null)
     try {
-      setPhoto(await uploadReceipt(photoApi, detail.group.id, expense.id, picked))
+      setPhoto(await uploadReceipt(photoApi, detail.group.id, expense.id, picked, encryptedPhoto(detail.group.id, detail.group as { encryptionState?: string; encryptionEpoch?: number }, expense.id)))
       setHistoryTick((n) => n + 1)
       showToast(replacing ? 'Receipt replaced' : 'Receipt added')
     } catch (reason) {
@@ -1340,13 +1485,18 @@ function Ledger({
 
   async function record(payment: Payment) {
     if (!detail || busyRef.current) return
+    if ((detail.group as { encryptionState?: string }).encryptionState === 'encrypted' && detail.settleReady !== true) return
     const key = `${payment.fromId}:${payment.toId}`
     busyRef.current = key
     setBusyKey(key)
     try {
+      const encrypted = (detail.group as { encryptionState?: string; encryptionEpoch?: number }).encryptionState === 'encrypted'
+      const settlementId = encrypted ? newRecordId() : undefined
       const made = await call<{ id: string }>(token, `/api/groups/${detail.group.id}/settlements`, {
         method: 'POST',
-        body: JSON.stringify({ fromId: payment.fromId, toId: payment.toId, minor: payment.minor }),
+        body: JSON.stringify(encrypted
+          ? { ...encryptSettlementPayload(detail.group.id, (detail.group as { encryptionEpoch?: number }).encryptionEpoch ?? 1, settlementId!, { fromId: payment.fromId, toId: payment.toId, minor: payment.minor, fromName: '', toName: '' }), ledgerCursor: detail.ledgerCursor }
+          : { fromId: payment.fromId, toId: payment.toId, minor: payment.minor }),
       })
       await refresh(detail.group.id)
       const who = (id: string) => (id === detail.yourParticipantId ? 'You' : detail.members.find((m) => m.id === id)?.name ?? 'Someone')
@@ -1381,11 +1531,13 @@ function Ledger({
     setCreateBusy(true)
     setCreateError(null)
     try {
-      const made = await call<GroupDetail>(token, '/api/groups', { method: 'POST', body: JSON.stringify({ name, currency, emoji, timezone: deviceZone() }) })
+      const identity = cachedIdentity()
+      const encrypted = identity ? createEncryptedGroupPayload(identity, name, emoji) : null
+      const made = await call<GroupDetail>(token, '/api/groups', { method: 'POST', body: JSON.stringify({ name, currency, emoji, timezone: deviceZone(), ...(encrypted ? encrypted.body : {}) }) })
       setCreating(null)
       booted.current = true
       setGroupId(made.group.id)
-      setDetail(made)
+      setDetail(identity && encrypted ? decryptGroupDetail(made as never, identity) : made)
       setScreen('group')
       setHome(await call<Home>(token, '/api/home'))
     } catch (reason) {
@@ -1610,14 +1762,19 @@ function Ledger({
       </View>
     )
   } else if (screen === 'groupActivity') {
-    body = <ActivityScreen group={groupIcon(detail.group)} feed={groupFeed.state} youId={youId} today={today} onBack={() => { stepBack() }} onOpen={openFeedEntry} onMore={groupFeed.more} onRetry={groupFeed.retry} onEmptyAction={() => setAdding({ edit: null })} />
+    body = <ActivityScreen group={groupIcon(detail.group)} feed={groupFeed.state} youId={youId} today={today} settlements={detail.settlements} onBack={() => { stepBack() }} onOpen={openFeedEntry} onMore={groupFeed.more} onRetry={groupFeed.retry} onEmptyAction={() => setAdding({ edit: null })} />
   } else if (screen === 'settle') {
-    body = <SettleScreen detail={detail} busyKey={busyKey} youPay={home.you.pay} onBack={() => { stepBack() }} onRecord={record} onUndo={(id) => { void undo(id) }} onPayLink={openPayLink} onAddPayNames={() => { setEditingPay(true); setScreen('account') }} />
+    body = detail.settleReady === false
+      ? <View style={styles.card}><Text style={styles.groupName}>Settle amounts are still loading</Text><Pressable onPress={() => { stepBack() }} accessibilityRole="button"><Text style={styles.signOut}>Back to the group</Text></Pressable></View>
+      : <SettleScreen detail={detail} busyKey={busyKey} youPay={home.you.pay} onBack={() => { stepBack() }} onRecord={record} onUndo={(id) => { void undo(id) }} onPayLink={openPayLink} onAddPayNames={() => { setEditingPay(true); setScreen('account') }} />
   } else if (screen === 'expense') {
     body = expense ? (
+      <>
       <ExpenseDetail detail={detail} expense={expense} history={history} canEdit={editBlock(expense) === null} whyNoEdit={editBlock(expense)} busy={deleting}
         receipt={{ photo, source: receiptSource, busy: photoBusy, error: photoError, onPick: (picked) => { void pickReceiptFor(expense, picked) }, onRemove: () => { void removeReceiptFor(expense) }, onError: setPhotoError }}
         onBack={() => { stepBack() }} onEdit={() => setAdding({ edit: expense })} onDelete={() => { void deleteExpense(expense) }} timeText={timeText} backRef={detailBack} onLayerChange={setDetailLayer} />
+      <ExpenseComments detail={detail} expenseId={expense.id} token={token} onPosted={() => setDetailTick((n) => n + 1)} />
+      </>
     ) : (
       <View style={styles.card}><Text style={styles.groupName}>That expense is gone</Text><Pressable onPress={() => { stepBack() }} accessibilityRole="button"><Text style={styles.signOut}>Back to the group</Text></Pressable></View>
     )

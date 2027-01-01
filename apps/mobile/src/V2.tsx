@@ -11,7 +11,7 @@ import {
 } from './flows/view'
 import { amountWidth } from './flows/amount'
 import { symbolOf } from './flows/symbol'
-import { canLoadMore, feedRow, feedView, groupFeedByDay, TONE_ICON, type FeedChip, type FeedEntry, type FeedSection, type FeedState, type FeedTone } from './flows/feed'
+import { canLoadMore, feedRow, feedView, fillSettlementAmount, groupFeedByDay, TONE_ICON, type FeedChip, type FeedEntry, type FeedSection, type FeedState, type FeedTone } from './flows/feed'
 import { middleEllipsis } from './flows/composer'
 import { Ionicons } from '@expo/vector-icons'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -361,8 +361,8 @@ function FeedMessage({ icon, tone, title, body, action, onAction, testID, action
  *  - `chips` set, `filter` a group id: only that group, by day. The chips row on top switches between them.
  * Paging is by scrolling (App watches the scroll position); the states are skeleton rows, a friendly error, and an empty state with a button.
  */
-export function ActivityScreen({ group, feed, youId, today, chips, filter = null, sections = [], flat = false, onFilter, onSeeAll, onSectionMore, onSectionLess, onBack, onOpen, onMore, onRetry, onEmptyAction }: {
-  group?: { emoji: string; title: string }; feed: FeedState; youId: string | null; today: string
+export function ActivityScreen({ group, feed, youId, today, settlements = [], chips, filter = null, sections = [], flat = false, onFilter, onSeeAll, onSectionMore, onSectionLess, onBack, onOpen, onMore, onRetry, onEmptyAction }: {
+  group?: { emoji: string; title: string }; feed: FeedState; youId: string | null; today: string; settlements?: { id: string; minor: number }[]
   chips?: FeedChip[]; filter?: string | null; sections?: FeedSection[]; /** The All view as one plain feed (no sections to show). */ flat?: boolean; onFilter?: (id: string | null) => void; /** A section's "See all": narrows to that group like its chip, and Back returns to the All view. */ onSeeAll?: (id: string) => void; onSectionMore?: (id: string) => void; onSectionLess?: (id: string) => void
   onBack?: () => void; onOpen: (entry: FeedEntry) => void; onMore: () => void; onRetry: () => void; onEmptyAction: () => void
 }) {
@@ -439,7 +439,7 @@ export function ActivityScreen({ group, feed, youId, today, chips, filter = null
         <View key={day.day || 'unknown'}>
           <Text style={k.date} accessibilityRole="header">{day.heading}</Text>
           <View style={k.feedCard}>
-            {day.items.map((entry, i) => <FeedRowView key={entry.id} entry={entry} first={i === 0} youId={youId} today={today} showGroup={!group && !filtered} onOpen={onOpen} />)}
+            {day.items.map((entry, i) => <FeedRowView key={entry.id} entry={entry} first={i === 0} youId={youId} today={today} showGroup={!group && !filtered} settlements={settlements} onOpen={onOpen} />)}
           </View>
         </View>
       ))}
@@ -503,8 +503,8 @@ function FeedSectionView({ section, youId, today, onOpen, onMore, onLess, onSeeA
   )
 }
 
-function FeedRowView({ entry, first, youId, today, showGroup, showDay, onOpen }: { entry: FeedEntry; first: boolean; youId: string | null; today: string; showGroup: boolean; showDay?: boolean; onOpen: (entry: FeedEntry) => void }) {
-  const row = feedRow(entry, youId, { showGroup, showDay, today })
+function FeedRowView({ entry, first, youId, today, showGroup, showDay, settlements, onOpen }: { entry: FeedEntry; first: boolean; youId: string | null; today: string; showGroup: boolean; showDay?: boolean; settlements?: { id: string; minor: number }[]; onOpen: (entry: FeedEntry) => void }) {
+  const row = feedRow(settlements?.length ? fillSettlementAmount(entry, settlements) : entry, youId, { showGroup, showDay, today })
   const tone = TONE_STYLE[row.tone]
   return (
     <Pressable style={[k.feedRow, !first && k.rowLine]} onPress={() => onOpen(entry)} accessibilityRole="button" accessibilityLabel={row.label} testID={`feed-${entry.id}`}>
@@ -631,9 +631,23 @@ export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, o
 }) {
   const { emoji, title } = groupIcon(detail.group)
   const youNet = detail.nets.find((n) => n.participantId === detail.yourParticipantId)?.netMinor ?? 0
-  const spend = detail.expenses.filter((e) => e.kind !== 'reimbursement').reduce((a, e) => a + e.settlementMinor, 0)
+  const spend = detail.spendMinor ?? detail.expenses.filter((e) => e.kind !== 'reimbursement').reduce((a, e) => a + e.settlementMinor, 0)
   const active = detail.members.filter((m) => !m.removed)
-  const days = groupByDate(detail.expenses.map((e) => ({ ...e, payers: e.payers, shares: e.shares })), today)
+  const [shown, setShown] = useState(50)
+  useEffect(() => {
+    setShown(50)
+    if (detail.expenses.length <= 50) return
+    const handle = setTimeout(() => setShown(detail.expenses.length), 0)
+    return () => clearTimeout(handle)
+  }, [detail.group.id, detail.expenses.length])
+  const ordered = groupByDate(detail.expenses.map((e) => ({ ...e, payers: e.payers, shares: e.shares })), today)
+  let left = shown
+  const days = ordered.flatMap((day) => {
+    if (left <= 0) return []
+    const items = day.items.slice(0, left)
+    left -= items.length
+    return items.length ? [{ ...day, items }] : []
+  })
   const payments = [...detail.payments].sort((a, b) => b.minor - a.minor)
   return (
     <>
@@ -650,25 +664,28 @@ export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, o
       {banner}
       <View style={k.hero}>
         <Text style={k.heroK}>Your balance</Text>
-        <Text style={k.heroV} testID="group-balance">{youNet === 0 ? 'Settled up' : signedMoney(youNet, detail.currency)}</Text>
+        {detail.balancesPending
+          ? <Text style={k.heroV} testID="balances-loading">Balances loading</Text>
+          : <Text style={k.heroV} testID="group-balance">{youNet === 0 ? 'Settled up' : signedMoney(youNet, detail.currency)}</Text>}
         <Text style={k.heroS}>
-          {youNet === 0 ? `Group spend ${formatMoney(spend, detail.currency)}` : `${youNet > 0 ? 'You are owed' : 'You owe'} · Group spend ${formatMoney(spend, detail.currency)}`}
+          {detail.balancesPending ? 'Reading the rest of this group' : youNet === 0 ? `Group spend ${formatMoney(spend, detail.currency)}` : `${youNet > 0 ? 'You are owed' : 'You owe'} · Group spend ${formatMoney(spend, detail.currency)}`}
         </Text>
       </View>
       <Eyebrow>Who pays whom</Eyebrow>
       <View style={k.card}>
-        {payments.length === 0 && <Text style={k.m}>{detail.expenses.length === 0 ? 'Nothing to settle yet.' : 'Everyone is settled up.'}</Text>}
-        {payments.map((p, i) => (
+        {detail.settleReady === false && <Text style={k.m} testID="settle-loading">Settle amounts load after the group is up to date.</Text>}
+        {detail.settleReady !== false && payments.length === 0 && <Text style={k.m}>{detail.expenses.length === 0 ? 'Nothing to settle yet.' : 'Everyone is settled up.'}</Text>}
+        {detail.settleReady !== false && payments.map((p, i) => (
           <View key={`${p.fromId}-${p.toId}`} style={[k.row, i > 0 && k.rowLine, { paddingVertical: 8 }]}>
             <Avatar name={memberName(detail, p.fromId)} index={i} size={30} />
             <Text style={[k.grow, k.payText]} numberOfLines={1}>{memberName(detail, p.fromId)} <Text style={k.arrow}>→</Text> {memberName(detail, p.toId)}</Text>
             <Text style={k.amt}>{formatMoney(p.minor, detail.currency)}</Text>
           </View>
         ))}
-        {payments.length > 0 && (
+        {detail.settleReady !== false && payments.length > 0 && (
           <Pressable style={[k.btn, k.ghost, { marginTop: 10, paddingVertical: 12 }]} onPress={onSettle} accessibilityRole="button" testID="settle-up"><Text style={[k.btnText, { color: T.teal, fontSize: 15 }]}>Settle up</Text></Pressable>
         )}
-        {payments.length === 0 && detail.settlements.length > 0 && (
+        {detail.settleReady !== false && payments.length === 0 && detail.settlements.length > 0 && (
           <Pressable style={[k.btn, k.ghost, { marginTop: 10, paddingVertical: 12 }]} onPress={onSettle} accessibilityRole="button" testID="settle-up"><Text style={[k.btnText, { color: T.teal, fontSize: 15 }]}>See recorded payments</Text></Pressable>
         )}
       </View>

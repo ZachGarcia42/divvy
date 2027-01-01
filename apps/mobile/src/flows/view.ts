@@ -73,7 +73,7 @@ export function monthDay(iso: string) {
 /** "TODAY · OCT 27", "YESTERDAY · OCT 26", else "SAT · OCT 24". */
 export function dateHeading(iso: string, todayIso: string) {
   const p = parts(iso)
-  if (!p) return iso.toUpperCase()
+  if (!p) return String(iso ?? '').toUpperCase()
   const gap = dayNumber(todayIso) - dayNumber(iso)
   const lead = gap === 0 ? 'Today' : gap === 1 ? 'Yesterday' : DAYS[p.dow]!
   return `${lead} · ${monthDay(iso)}`.toUpperCase()
@@ -141,12 +141,13 @@ const createdMs = (expense: { createdAt?: string | null }) => {
 
 /** Newest first, grouped by date, each group newest first. */
 export function groupByDate<T extends ExpenseLike>(expenses: T[], todayIso: string) {
-  const sorted = [...expenses].sort((a, b) => b.date.localeCompare(a.date) || createdMs(b) - createdMs(a) || (a.id === b.id ? 0 : a.id < b.id ? 1 : -1))
+  const sorted = [...expenses].sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')) || createdMs(b) - createdMs(a) || (a.id === b.id ? 0 : a.id < b.id ? 1 : -1))
   const out: { date: string; heading: string; items: T[] }[] = []
   for (const expense of sorted) {
+    const date = String(expense.date ?? '')
     const last = out[out.length - 1]
-    if (last && last.date === expense.date) last.items.push(expense)
-    else out.push({ date: expense.date, heading: dateHeading(expense.date, todayIso), items: [expense] })
+    if (last && last.date === date) last.items.push(expense)
+    else out.push({ date, heading: dateHeading(date, todayIso), items: [expense] })
   }
   return out
 }

@@ -51,6 +51,18 @@ export function publicIdentity(keys: IdentityKeyPair): PublicIdentity {
   }
 }
 
+export function signBytes(secret: Uint8Array, message: Uint8Array): Uint8Array {
+  return ed25519.sign(message, secret)
+}
+
+export function verifyBytes(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean {
+  try {
+    return ed25519.verify(signature, message, publicKey)
+  } catch {
+    return false
+  }
+}
+
 export function verifyPublicIdentity(record: PublicIdentity): boolean {
   try {
     const boxPublic = base64ToBytes(record.boxPublic)

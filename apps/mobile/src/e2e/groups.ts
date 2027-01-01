@@ -1,0 +1,221 @@
+import { participantNets, suggestedPayments } from '@divvy/domain'
+import {
+  base64ToBytes,
+  bytesToBase64,
+  decryptRecord,
+  encryptRecord,
+  generateGroupKey,
+  openSeal,
+  recordAad,
+  sealTo,
+  signBytes,
+  utf8,
+  verifyBytes,
+  type IdentityKeyPair,
+} from '@divvy/crypto'
+import type { Expense, GroupDetail, Settlement } from '../types'
+
+const keys = new Map<string, Uint8Array>()
+
+export function rememberGroupKey(groupId: string, key: Uint8Array) {
+  keys.set(groupId, key)
+}
+
+export function groupKeyOf(groupId: string) {
+  return keys.get(groupId) ?? null
+}
+
+export function createEncryptedGroupPayload(identity: IdentityKeyPair, name: string, emoji: string) {
+  const groupKey = generateGroupKey()
+  const epoch = 1
+  const nameCiphertext = bytesToBase64(encryptRecord(groupKey, 'group', { name, emoji }, recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch, version: 1 })))
+  return {
+    groupKey,
+    body: {
+      encrypted: {
+        nameCiphertext,
+        emojiCiphertext: null,
+        envelope: bytesToBase64(sealTo(identity.boxPublic, groupKey)),
+        epoch,
+      },
+    },
+  }
+}
+
+export function openGroupEnvelope(identity: IdentityKeyPair, envelope: string) {
+  return openSeal(identity.boxSecret, base64ToBytes(envelope))
+}
+
+type EncryptedDetail = GroupDetail & {
+  records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]
+  recordStamp?: string
+  recordsComplete?: boolean
+  balanceSnapshot?: { epoch: number; stamp: string; ciphertext: string; signature: string; signerId: string; signPublic: string } | null
+  group: GroupDetail['group'] & { encryptionState?: string; encryptionEpoch?: number; nameCiphertext?: string | null; envelope?: string | null }
+}
+
+export async function recordStamp(records: { id: string; type: string; epoch: number; version: number }[]) {
+  const lines = records.filter((row) => row.type === 'expense' || row.type === 'settlement').map((row) => `${row.type}|${row.id}|${row.epoch}|${row.version}`).sort().join('\n')
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(lines))
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function balanceMessage(groupId: string, stamp: string, ciphertext: string) {
+  return utf8(`divvy-balance-v1|${groupId}|${stamp}|${ciphertext}`)
+}
+
+export function sealBalanceSnapshot(identity: IdentityKeyPair, groupId: string, epoch: number, stamp: string, detail: GroupDetail) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  const spendMinor = detail.expenses.filter((expense) => expense.kind !== 'reimbursement').reduce((sum, expense) => sum + expense.settlementMinor, 0)
+  const ciphertext = bytesToBase64(encryptRecord(groupKey, 'balance', { stamp, nets: detail.nets, payments: detail.payments, spendMinor }, recordAad({ groupId, recordId: 'balance', type: 'balance', epoch, version: 1 })))
+  return {
+    epoch,
+    stamp,
+    ciphertext,
+    signature: bytesToBase64(signBytes(identity.signSecret, balanceMessage(groupId, stamp, ciphertext))),
+  }
+}
+
+export function openBalanceSnapshot(groupId: string, snapshot: NonNullable<EncryptedDetail['balanceSnapshot']>) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) return null
+  if (!verifyBytes(base64ToBytes(snapshot.signPublic), balanceMessage(groupId, snapshot.stamp, snapshot.ciphertext), base64ToBytes(snapshot.signature))) return null
+  try {
+    return decryptRecord<{ stamp: string; nets: GroupDetail['nets']; payments: GroupDetail['payments']; spendMinor: number }>(groupKey, 'balance', base64ToBytes(snapshot.ciphertext), recordAad({ groupId, recordId: 'balance', type: 'balance', epoch: snapshot.epoch, version: 1 }))
+  } catch {
+    return null
+  }
+}
+
+export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKeyPair): GroupDetail {
+  if (detail.group.encryptionState !== 'encrypted') return detail
+  if (!detail.group.envelope) throw new Error('Waiting for a member to share this group’s key')
+  const groupKey = openGroupEnvelope(identity, detail.group.envelope)
+  rememberGroupKey(detail.group.id, groupKey)
+  const epoch = detail.group.encryptionEpoch ?? 1
+  let name = detail.group.name
+  let emoji = detail.group.emoji ?? null
+  if (detail.group.nameCiphertext) {
+    const opened = decryptRecord<{ name: string; emoji?: string | null }>(groupKey, 'group', base64ToBytes(detail.group.nameCiphertext), recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch, version: 1 }))
+    name = opened.name
+    emoji = opened.emoji ?? null
+  }
+  const expenses: Expense[] = []
+  const settlements: Settlement[] = []
+  const names = new Map(detail.members.map((member) => [member.id, member.name]))
+  for (const record of detail.records ?? []) {
+    if (record.type !== 'expense' && record.type !== 'settlement') continue
+    const aad = recordAad({ groupId: detail.group.id, recordId: record.id, type: record.type, epoch: record.epoch, version: record.version })
+    const blob = decodeCiphertext(record.ciphertext)
+    if (record.type === 'expense') {
+      const plain = decryptRecord<Expense>(groupKey, 'expense', blob, aad)
+      expenses.push({
+        ...plain,
+        id: record.id,
+        version: record.version,
+        date: typeof plain.date === 'string' && plain.date ? plain.date : '1970-01-01',
+        payers: (plain.payers ?? []).map((payer) => ({ ...payer, name: payer.name || names.get(payer.participantId) || '' })),
+      })
+    } else {
+      const plain = decryptRecord<Settlement>(groupKey, 'settlement', blob, aad)
+      settlements.push({ ...plain, id: record.id })
+    }
+  }
+  const netsMap = participantNets(
+    expenses.map((expense) => ({ id: expense.id, kind: (expense.kind as 'expense' | 'reimbursement') ?? 'expense', payers: expense.payers, shares: expense.shares ?? [] })),
+    settlements.map((settlement) => ({ id: settlement.id, fromId: settlement.fromId, toId: settlement.toId, minor: settlement.minor })),
+  )
+  const payments = suggestedPayments(
+    expenses.map((expense) => ({ id: expense.id, kind: (expense.kind as 'expense' | 'reimbursement') ?? 'expense', payers: expense.payers, shares: expense.shares ?? [] })),
+    settlements.map((settlement) => ({ id: settlement.id, fromId: settlement.fromId, toId: settlement.toId, minor: settlement.minor })),
+    detail.group.simplify !== false,
+  )
+  return {
+    ...detail,
+    group: { ...detail.group, name, emoji },
+    expenses,
+    settlements,
+    nets: detail.members.map((member) => ({ participantId: member.id, netMinor: netsMap.get(member.id) ?? 0 })),
+    payments: detail.recordsComplete === false ? [] : payments,
+    comments: [],
+    settleReady: detail.recordsComplete !== false,
+    ledgerCursor: detail.recordStamp,
+  } as GroupDetail
+}
+
+function decodeCiphertext(value: string) {
+  if (typeof atob === 'function') {
+    const binary = atob(value)
+    const out = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+    return out
+  }
+  return base64ToBytes(value)
+}
+
+/** Comments stay sealed until the expense that holds them is opened. */
+export function decryptComments(detail: GroupDetail & { records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[] }, expenseId: string) {
+  const groupKey = groupKeyOf(detail.group.id)
+  if (!groupKey) return []
+  const comments: { id: string; body: string; targetId?: string }[] = []
+  for (const record of detail.records ?? []) {
+    if (record.type !== 'comment') continue
+    const plain = decryptRecord<{ body: string; targetId?: string }>(groupKey, 'comment', decodeCiphertext(record.ciphertext), recordAad({ groupId: detail.group.id, recordId: record.id, type: 'comment', epoch: record.epoch, version: record.version }))
+    if (!plain.targetId || plain.targetId === expenseId) comments.push({ id: record.id, body: plain.body, targetId: plain.targetId })
+  }
+  return comments
+}
+
+export function encryptExpensePayload(groupId: string, epoch: number, recordId: string, expense: unknown, version = 1) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  return {
+    id: recordId,
+    epoch,
+    version,
+    ciphertext: bytesToBase64(encryptRecord(groupKey, 'expense', expense, recordAad({ groupId, recordId, type: 'expense', epoch, version }))),
+  }
+}
+
+export function encryptSettlementPayload(groupId: string, epoch: number, recordId: string, settlement: unknown) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  return {
+    id: recordId,
+    epoch,
+    ciphertext: bytesToBase64(encryptRecord(groupKey, 'settlement', settlement, recordAad({ groupId, recordId, type: 'settlement', epoch, version: 1 }))),
+  }
+}
+
+export function encryptCommentPayload(groupId: string, epoch: number, recordId: string, body: string, targetId?: string) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  return {
+    id: recordId,
+    epoch,
+    ciphertext: bytesToBase64(encryptRecord(groupKey, 'comment', { body, targetId }, recordAad({ groupId, recordId, type: 'comment', epoch, version: 1 }))),
+  }
+}
+
+export function encryptPhotoBytes(groupId: string, epoch: number, expenseId: string, bytes: Uint8Array) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  return encryptRecord(groupKey, 'photo', { bytes: bytesToBase64(bytes) }, recordAad({ groupId, recordId: expenseId, type: 'photo', epoch, version: 1 }))
+}
+
+export function decryptPhotoBytes(groupId: string, epoch: number, expenseId: string, blob: Uint8Array) {
+  const groupKey = groupKeyOf(groupId)
+  if (!groupKey) throw new Error('Unlock this group first')
+  const opened = decryptRecord<{ bytes: string }>(groupKey, 'photo', blob, recordAad({ groupId, recordId: expenseId, type: 'photo', epoch, version: 1 }))
+  return base64ToBytes(opened.bytes)
+}
+
+export function newRecordId() {
+  const bytes = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(bytes)
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
