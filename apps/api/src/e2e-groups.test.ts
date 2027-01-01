@@ -244,11 +244,20 @@ describe('encrypted new groups', () => {
       nameCiphertext: bytesToBase64(encryptRecord(groupKey, 'member', { name: 'Sam' }, recordAad({ groupId, recordId: 'pending', type: 'member', epoch: 1, version: 1 }))),
     })
     expect(added.status).toBe(200)
+    const beforeSettle = await alex.call('GET', `/api/groups/${groupId}`)
     const settled = await alex.call('POST', `/api/groups/${groupId}/settlements`, {
       epoch: 1,
+      ledgerCursor: beforeSettle.json.recordStamp,
       ciphertext: bytesToBase64(encryptRecord(groupKey, 'settlement', { minor: 500 }, recordAad({ groupId, recordId: 's1', type: 'settlement', epoch: 1, version: 1 }))),
     })
     expect(settled.status).toBe(200)
+    const staleSettle = await alex.call('POST', `/api/groups/${groupId}/settlements`, {
+      epoch: 1,
+      ledgerCursor: beforeSettle.json.recordStamp,
+      ciphertext: bytesToBase64(encryptRecord(groupKey, 'settlement', { minor: 100 }, recordAad({ groupId, recordId: 's2', type: 'settlement', epoch: 1, version: 1 }))),
+    })
+    expect(staleSettle.status).toBe(409)
+    expect(staleSettle.json.error.code).toBe('STALE_LEDGER')
     const home = await alex.call('GET', '/api/home')
     expect(home.status).toBe(200)
     const preview = await alex.call('GET', '/api/me/deletion-preview')

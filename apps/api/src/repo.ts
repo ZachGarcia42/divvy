@@ -1300,11 +1300,13 @@ export class Repo {
     await this.activity(this.sql, destinationGroupId, actor.participantId, 'expense.moved', `${actor.displayName} moved ${expenseLabel(expense.description)} in`, { ...moved, direction: 'in', otherGroupId: groupId })
   }
 
-  async createSettlement(actor: Actor, groupId: string, input: { fromId: string; toId: string; minor: number; date?: string; note?: string; epoch?: number; ciphertext?: string; id?: string }) {
+  async createSettlement(actor: Actor, groupId: string, input: { fromId: string; toId: string; minor: number; date?: string; note?: string; epoch?: number; ciphertext?: string; id?: string; ledgerCursor?: string }) {
     await this.requireMember(actor, groupId)
     const encrypted = await this.encryptedWrite(groupId, input.epoch)
     if (encrypted) {
       if (typeof input.ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted settlements must be sent as ciphertext')
+      const stamp = recordStamp(await listRecords(this.sql, groupId))
+      if (input.ledgerCursor !== stamp) throw new LedgerError('STALE_LEDGER', 'This group changed. Reload before recording a settlement.')
       const id = typeof input.id === 'string' && /^[0-9a-f-]{36}$/i.test(input.id) ? input.id : newId()
       await this.sql.query(
         `insert into settlements (id, group_id, settlement_date, from_participant_id, to_participant_id, minor, note) values ($1,$2,'1970-01-01',$3,$4,0,'')`,

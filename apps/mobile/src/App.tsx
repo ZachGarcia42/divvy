@@ -724,14 +724,14 @@ async function openEncryptedOrPlain(token: string, groupId: string): Promise<Gro
         cursor = next.nextCursor
         if (!cursor) break
       }
-      const complete = decryptGroupDetail({ ...page, records } as never, identity)
+      const complete = { ...decryptGroupDetail({ ...page, records, recordsComplete: true } as never, identity), settleReady: true, ledgerCursor: page.recordStamp }
       setDetailLater?.(complete)
       const stamp = page.recordStamp ?? await recordStamp(records)
       if (snapshotState === 'miss') {
         void call(token, `/api/groups/${groupId}/e2e/balances`, { method: 'POST', body: JSON.stringify(sealBalanceSnapshot(identity, groupId, page.group.encryptionEpoch ?? 1, stamp, complete)) }).catch(() => undefined)
       }
-      void writeGroupCache(groupId, { epoch: page.group.encryptionEpoch ?? 1, stamp, since: new Date().toISOString(), detail: complete })
-      mark({ balanceMs: Math.round(performance.now() - started) })
+      void writeGroupCache(groupId, { epoch: page.group.encryptionEpoch ?? 1, stamp, since: new Date().toISOString(), detail: { ...complete, expenses: complete.expenses.slice(0, 50) } })
+      mark({ balanceMs: Math.round(performance.now() - started), settleMs: Math.round(performance.now() - started), verified: true })
     })().catch(() => undefined)
   }
   const raf = globalThis.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0))
@@ -740,8 +740,8 @@ async function openEncryptedOrPlain(token: string, groupId: string): Promise<Gro
     idle(finish)
   })
   const shown = balances && balances.stamp === page.recordStamp
-    ? { ...opened, nets: balances.nets, payments: balances.payments, spendMinor: balances.spendMinor }
-    : { ...opened, balancesPending: true }
+    ? { ...opened, nets: balances.nets, payments: [], spendMinor: balances.spendMinor, settleReady: false }
+    : { ...opened, payments: [], balancesPending: true, settleReady: false }
   void writeGroupCache(groupId, { epoch: page.group.encryptionEpoch ?? 1, stamp: page.recordStamp ?? '', since: new Date().toISOString(), detail: shown })
   return shown
 }
@@ -952,7 +952,7 @@ function Ledger({
       if (identity) unlockGroupCache(identity)
       const cached = identity ? (peekGroupCache(groupId) ?? await readGroupCache(groupId)) : null
       if (cached && !cancelled) {
-        setDetail(cached.detail)
+        setDetail({ ...cached.detail, payments: [], settleReady: false })
         const host = globalThis as { __divvyOpen?: Record<string, unknown> }
         host.__divvyOpen = { networkMs: 0, decryptMs: 0, snapshot: 'cache', records: cached.detail.expenses.length, complete: false, renderMs: 0, balanceMs: 0 }
         const raf = globalThis.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0))
@@ -966,7 +966,12 @@ function Ledger({
                 setDetailTick((n) => n + 1)
                 return
               }
-              if (sync.unchanged) return
+              if (sync.unchanged) {
+                setDetail({ ...cached.detail, settleReady: true, ledgerCursor: cached.stamp })
+                const host = globalThis as { __divvyOpen?: Record<string, unknown> }
+                host.__divvyOpen = { ...(host.__divvyOpen ?? {}), settleMs: 0, verified: true }
+                return
+              }
               void openEncryptedOrPlain(token, groupId).then((next) => { if (!cancelled) setDetail(next) })
             }).catch(() => undefined)
           })
@@ -1480,6 +1485,7 @@ function Ledger({
 
   async function record(payment: Payment) {
     if (!detail || busyRef.current) return
+    if ((detail.group as { encryptionState?: string }).encryptionState === 'encrypted' && detail.settleReady !== true) return
     const key = `${payment.fromId}:${payment.toId}`
     busyRef.current = key
     setBusyKey(key)
@@ -1489,7 +1495,7 @@ function Ledger({
       const made = await call<{ id: string }>(token, `/api/groups/${detail.group.id}/settlements`, {
         method: 'POST',
         body: JSON.stringify(encrypted
-          ? encryptSettlementPayload(detail.group.id, (detail.group as { encryptionEpoch?: number }).encryptionEpoch ?? 1, settlementId!, { fromId: payment.fromId, toId: payment.toId, minor: payment.minor, fromName: '', toName: '' })
+          ? { ...encryptSettlementPayload(detail.group.id, (detail.group as { encryptionEpoch?: number }).encryptionEpoch ?? 1, settlementId!, { fromId: payment.fromId, toId: payment.toId, minor: payment.minor, fromName: '', toName: '' }), ledgerCursor: detail.ledgerCursor }
           : { fromId: payment.fromId, toId: payment.toId, minor: payment.minor }),
       })
       await refresh(detail.group.id)
@@ -1758,7 +1764,9 @@ function Ledger({
   } else if (screen === 'groupActivity') {
     body = <ActivityScreen group={groupIcon(detail.group)} feed={groupFeed.state} youId={youId} today={today} settlements={detail.settlements} onBack={() => { stepBack() }} onOpen={openFeedEntry} onMore={groupFeed.more} onRetry={groupFeed.retry} onEmptyAction={() => setAdding({ edit: null })} />
   } else if (screen === 'settle') {
-    body = <SettleScreen detail={detail} busyKey={busyKey} youPay={home.you.pay} onBack={() => { stepBack() }} onRecord={record} onUndo={(id) => { void undo(id) }} onPayLink={openPayLink} onAddPayNames={() => { setEditingPay(true); setScreen('account') }} />
+    body = detail.settleReady === false
+      ? <View style={styles.card}><Text style={styles.groupName}>Settle amounts are still loading</Text><Pressable onPress={() => { stepBack() }} accessibilityRole="button"><Text style={styles.signOut}>Back to the group</Text></Pressable></View>
+      : <SettleScreen detail={detail} busyKey={busyKey} youPay={home.you.pay} onBack={() => { stepBack() }} onRecord={record} onUndo={(id) => { void undo(id) }} onPayLink={openPayLink} onAddPayNames={() => { setEditingPay(true); setScreen('account') }} />
   } else if (screen === 'expense') {
     body = expense ? (
       <>

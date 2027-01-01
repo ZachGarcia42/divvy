@@ -673,18 +673,19 @@ export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, o
       </View>
       <Eyebrow>Who pays whom</Eyebrow>
       <View style={k.card}>
-        {payments.length === 0 && <Text style={k.m}>{detail.expenses.length === 0 ? 'Nothing to settle yet.' : 'Everyone is settled up.'}</Text>}
-        {payments.map((p, i) => (
+        {detail.settleReady === false && <Text style={k.m} testID="settle-loading">Settle amounts load after the group is up to date.</Text>}
+        {detail.settleReady !== false && payments.length === 0 && <Text style={k.m}>{detail.expenses.length === 0 ? 'Nothing to settle yet.' : 'Everyone is settled up.'}</Text>}
+        {detail.settleReady !== false && payments.map((p, i) => (
           <View key={`${p.fromId}-${p.toId}`} style={[k.row, i > 0 && k.rowLine, { paddingVertical: 8 }]}>
             <Avatar name={memberName(detail, p.fromId)} index={i} size={30} />
             <Text style={[k.grow, k.payText]} numberOfLines={1}>{memberName(detail, p.fromId)} <Text style={k.arrow}>→</Text> {memberName(detail, p.toId)}</Text>
             <Text style={k.amt}>{formatMoney(p.minor, detail.currency)}</Text>
           </View>
         ))}
-        {payments.length > 0 && (
+        {detail.settleReady !== false && payments.length > 0 && (
           <Pressable style={[k.btn, k.ghost, { marginTop: 10, paddingVertical: 12 }]} onPress={onSettle} accessibilityRole="button" testID="settle-up"><Text style={[k.btnText, { color: T.teal, fontSize: 15 }]}>Settle up</Text></Pressable>
         )}
-        {payments.length === 0 && detail.settlements.length > 0 && (
+        {detail.settleReady !== false && payments.length === 0 && detail.settlements.length > 0 && (
           <Pressable style={[k.btn, k.ghost, { marginTop: 10, paddingVertical: 12 }]} onPress={onSettle} accessibilityRole="button" testID="settle-up"><Text style={[k.btnText, { color: T.teal, fontSize: 15 }]}>See recorded payments</Text></Pressable>
         )}
       </View>

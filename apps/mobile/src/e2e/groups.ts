@@ -137,8 +137,10 @@ export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKe
     expenses,
     settlements,
     nets: detail.members.map((member) => ({ participantId: member.id, netMinor: netsMap.get(member.id) ?? 0 })),
-    payments,
+    payments: detail.recordsComplete === false ? [] : payments,
     comments: [],
+    settleReady: detail.recordsComplete !== false,
+    ledgerCursor: detail.recordStamp,
   } as GroupDetail
 }
 

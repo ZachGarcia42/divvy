@@ -42,6 +42,51 @@ describe('encrypted group client math', () => {
     expect(detail.payments[0]).toMatchObject({ fromId: 'b', toId: 'a', minor: 500 })
   })
 
+  it('does not suggest a settlement from a partial first page', () => {
+    const identity = generateIdentity()
+    const created = createEncryptedGroupPayload(identity, 'Cabin', '🏠')
+    const groupId = '11111111-1111-4111-8111-111111111111'
+    rememberGroupKey(groupId, created.groupKey)
+    const firstId = newRecordId()
+    const laterId = newRecordId()
+    const first = encryptExpensePayload(groupId, 1, firstId, {
+      date: '2026-10-27',
+      description: 'Early',
+      settlementMinor: 2217,
+      payers: [{ participantId: 'b', name: 'Sam', minor: 2217 }],
+      shares: [{ participantId: 'a', minor: 2217 }],
+    })
+    const later = encryptExpensePayload(groupId, 1, laterId, {
+      date: '2026-10-28',
+      description: 'Later',
+      settlementMinor: 4834,
+      payers: [{ participantId: 'a', name: 'Alex', minor: 4834 }],
+      shares: [{ participantId: 'b', minor: 4834 }],
+    })
+    const base = {
+      group: { id: groupId, name: 'Encrypted group', encryptionState: 'encrypted', encryptionEpoch: 1, nameCiphertext: created.body.encrypted.nameCiphertext, envelope: created.body.encrypted.envelope, simplify: true },
+      members: [{ id: 'a', name: 'Alex', removed: false }, { id: 'b', name: 'Sam', removed: false }],
+      yourParticipantId: 'a', nets: [], payments: [], expenses: [], settlements: [], currency: 'USD',
+    }
+    const partial = decryptGroupDetail({
+      ...base,
+      recordsComplete: false,
+      records: [{ id: firstId, type: 'expense', epoch: 1, version: 1, ciphertext: first.ciphertext }],
+    }, identity)
+    expect(partial.settleReady).toBe(false)
+    expect(partial.payments).toEqual([])
+    const full = decryptGroupDetail({
+      ...base,
+      recordsComplete: true,
+      records: [
+        { id: firstId, type: 'expense', epoch: 1, version: 1, ciphertext: first.ciphertext },
+        { id: laterId, type: 'expense', epoch: 1, version: 1, ciphertext: later.ciphertext },
+      ],
+    }, identity)
+    expect(full.settleReady).toBe(true)
+    expect(full.payments[0]).toMatchObject({ fromId: 'b', toId: 'a', minor: 2617 })
+  })
+
   it('opens a default-date expense and fills the payer name from the members', async () => {
     const { groupByDate } = await import('../flows/view.ts')
     const identity = generateIdentity()

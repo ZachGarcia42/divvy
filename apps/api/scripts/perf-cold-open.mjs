@@ -164,13 +164,16 @@ async function openOnce(page) {
     return Math.round(performance.now() - (globalThis.__divvyClick || performance.now()))
   })
   await page.getByTestId('group-balance').waitFor({ timeout: 30000 }).catch(() => undefined)
+  await page.waitForFunction(() => globalThis.__divvyOpen && globalThis.__divvyOpen.verified === true, null, { timeout: 30000 }).catch(() => undefined)
+  const settleMs = await page.evaluate(() => Math.round(performance.now() - (globalThis.__divvyClick || performance.now())))
   const marks = await page.evaluate(() => globalThis.__divvyOpen ?? null)
-  return { openMs, marks }
+  return { openMs, settleMs, marks }
 }
 
 function summary(samples) {
   const ordered = samples.map((row) => row.openMs).sort((a, b) => a - b)
-  return { runs: samples, median: ordered[2], p95: ordered[4] }
+  const settle = samples.map((row) => row.settleMs).sort((a, b) => a - b)
+  return { runs: samples, median: ordered[2], p95: ordered[4], settleMedian: settle[2], settleP95: settle[4] }
 }
 
 const cold = []

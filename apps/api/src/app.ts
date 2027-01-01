@@ -326,7 +326,7 @@ export function createApp(sql: Sql, options?: {
         : error.code === 'APPLE_CONFIRMATION_REQUIRED' ? 400
         : error.code === 'APPLE_REVOKE_FAILED' ? 502
         : error.code === 'NOT_FOUND' ? 404
-        : error.code === 'STALE' || error.code === 'STALE_EPOCH' || error.code === 'EMAIL_IN_USE' ? 409
+        : error.code === 'STALE' || error.code === 'STALE_EPOCH' || error.code === 'STALE_LEDGER' || error.code === 'EMAIL_IN_USE' ? 409
         : error.code === 'UPDATE_REQUIRED' ? 426
         : error.code === 'RATE_LIMITED' ? 429
         : error.code === 'ARCHIVED' ? 410
