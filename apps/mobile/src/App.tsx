@@ -51,7 +51,7 @@ import { parseE2eConfig, type E2eConfig } from './flows/e2e'
 import { EncryptionSetup, EncryptionUnlock, PasskeyManager } from './Encryption'
 import { cachedIdentity, rememberIdentity } from './e2e/session'
 import { clearGroupCache, dropGroupCache, lockGroupCache, peekGroupCache, readGroupCache, unlockGroupCache, writeGroupCache } from './e2e/cache'
-import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, decryptPhotoBytes, encryptCommentPayload, encryptExpensePayload, encryptPhotoBytes, encryptSettlementPayload, groupKeyOf, newRecordId, openBalanceSnapshot, recordStamp, sealBalanceSnapshot } from './e2e/groups'
+import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, decryptPhotoBytes, encryptCommentPayload, encryptExpensePayload, encryptPhotoBytes, encryptSettlementPayload, groupKeyOf, newRecordId, openBalanceSnapshot, recordStamp, sealBalanceSnapshot, sharePendingWraps } from './e2e/groups'
 import { encryptedGroupNeedsUpdate, UPDATE_PROMPT } from './flows/e2e'
 
 // expo-secure-store has no web implementation; the web build keeps the session in localStorage.
@@ -702,6 +702,14 @@ async function openEncryptedOrPlain(token: string, groupId: string): Promise<Gro
   const page = await call<GroupDetail & { records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]; recordStamp?: string; recordsComplete?: boolean; balanceSnapshot?: { epoch: number; stamp: string; ciphertext: string; signature: string; signerId: string; signPublic: string } | null; group: GroupDetail['group'] & { encryptionState?: string; encryptionEpoch?: number } }>(token, identity ? `/api/groups/${groupId}?records=page&limit=50` : `/api/groups/${groupId}`)
   if (encryptedGroupNeedsUpdate(page.group)) throw new Error(UPDATE_PROMPT)
   if (!identity || page.group.encryptionState !== 'encrypted') return page
+  if ((page.group as { rotationPending?: boolean }).rotationPending) {
+    const { rotateIfPending } = await import('./e2e/groups')
+    await rotateIfPending(page as never, identity, (method, path, body) => call(token, path, { method, body: body === undefined ? undefined : JSON.stringify(body) }), async (userIds) => {
+      const found = await call<{ keys: { userId: string; boxPublic: string }[] }>(token, '/api/e2e/directory', { method: 'POST', body: JSON.stringify({ userIds }) })
+      return found.keys
+    }, ((page.members ?? []) as { userId?: string | null; removed?: boolean }[]).filter((member) => member.userId && !member.removed).map((member) => ({ participantId: '', userId: member.userId! })))
+    return openEncryptedOrPlain(token, groupId)
+  }
   const networkMs = Math.round(performance.now() - started)
   const decryptAt = performance.now()
   const opened = decryptGroupDetail(page as never, identity)
@@ -980,6 +988,16 @@ function Ledger({
       }
       const next = await openEncryptedOrPlain(token, groupId)
       if (!cancelled) setDetail(next)
+      const unlocked = cachedIdentity()
+      if (!cancelled && unlocked && (next.group as { encryptionState?: string }).encryptionState === 'encrypted') {
+        const raf = globalThis.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0))
+        raf(() => {
+          void sharePendingWraps(next as never, unlocked, (method, path, body) => call(token, path, { method, body: body === undefined ? undefined : JSON.stringify(body) }), async (userIds) => {
+            const found = await call<{ keys: { userId: string; boxPublic: string }[] }>(token, '/api/e2e/directory', { method: 'POST', body: JSON.stringify({ userIds }) })
+            return found.keys
+          }).catch(() => undefined)
+        })
+      }
     })()
       .catch((reason: Error) => { if (!cancelled) setError(reason.message) })
     return () => { cancelled = true }

@@ -16,9 +16,14 @@ import {
 import type { Expense, GroupDetail, Settlement } from '../types'
 
 const keys = new Map<string, Uint8Array>()
+const epochKeysByGroup = new Map<string, Map<number, Uint8Array>>()
 
 export function rememberGroupKey(groupId: string, key: Uint8Array) {
   keys.set(groupId, key)
+}
+
+function rememberEpochKeys(groupId: string, epochKeys: Map<number, Uint8Array>) {
+  epochKeysByGroup.set(groupId, epochKeys)
 }
 
 export function groupKeyOf(groupId: string) {
@@ -46,12 +51,48 @@ export function openGroupEnvelope(identity: IdentityKeyPair, envelope: string) {
   return openSeal(identity.boxSecret, base64ToBytes(envelope))
 }
 
+export async function rotateIfPending(
+  detail: { group: { id: string; encryptionEpoch?: number; rotationPending?: boolean }; members: { id: string }[] },
+  identity: IdentityKeyPair,
+  call: (method: string, path: string, body?: unknown) => Promise<{ status?: number } | unknown>,
+  lookup: (userIds: string[]) => Promise<{ userId: string; boxPublic: string }[]>,
+  memberUserIds: { participantId: string; userId: string }[],
+) {
+  if (!detail.group.rotationPending) return false
+  const envelopes = (detail.group as { envelopes?: { epoch: number; sealedKey: string }[] }).envelopes ?? []
+  const current = envelopes.find((row) => row.epoch === (detail.group.encryptionEpoch ?? 1))
+  if (!current) throw new Error('This device cannot rotate the group key')
+  const nextKey = generateGroupKey()
+  rememberGroupKey(detail.group.id, nextKey)
+  const keys = await lookup(memberUserIds.map((row) => row.userId))
+  await call('POST', `/api/groups/${detail.group.id}/e2e/rotate`, {
+    epoch: (detail.group.encryptionEpoch ?? 1) + 1,
+    envelopes: keys.map((row) => ({ userId: row.userId, sealedKey: bytesToBase64(sealTo(base64ToBytes(row.boxPublic), nextKey)) })),
+  })
+  return true
+}
+
 type EncryptedDetail = GroupDetail & {
   records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]
   recordStamp?: string
   recordsComplete?: boolean
   balanceSnapshot?: { epoch: number; stamp: string; ciphertext: string; signature: string; signerId: string; signPublic: string } | null
-  group: GroupDetail['group'] & { encryptionState?: string; encryptionEpoch?: number; nameCiphertext?: string | null; envelope?: string | null }
+  group: GroupDetail['group'] & { encryptionState?: string; encryptionEpoch?: number; nameCiphertext?: string | null; envelope?: string | null; envelopes?: { epoch: number; sealedKey: string }[] }
+  pendingWraps?: string[]
+}
+
+function epochKeys(detail: EncryptedDetail, identity: IdentityKeyPair) {
+  const keys = new Map<number, Uint8Array>()
+  for (const row of detail.group.envelopes ?? []) keys.set(row.epoch, openGroupEnvelope(identity, row.sealedKey))
+  const current = detail.group.encryptionEpoch ?? 1
+  if (!keys.has(current) && detail.group.envelope) keys.set(current, openGroupEnvelope(identity, detail.group.envelope))
+  return keys
+}
+
+function keyFor(keys: Map<number, Uint8Array>, epoch: number) {
+  const key = keys.get(epoch)
+  if (!key) throw new Error('This device is missing a group key for an earlier epoch')
+  return key
 }
 
 export async function recordStamp(records: { id: string; type: string; epoch: number; version: number }[]) {
@@ -90,14 +131,26 @@ export function openBalanceSnapshot(groupId: string, snapshot: NonNullable<Encry
 
 export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKeyPair): GroupDetail {
   if (detail.group.encryptionState !== 'encrypted') return detail
-  if (!detail.group.envelope) throw new Error('Waiting for a member to share this group’s key')
-  const groupKey = openGroupEnvelope(identity, detail.group.envelope)
-  rememberGroupKey(detail.group.id, groupKey)
+  if (!detail.group.envelope && !(detail.group.envelopes ?? []).length) throw new Error('Waiting for a member to share this group’s key')
+  const keys = epochKeys(detail, identity)
   const epoch = detail.group.encryptionEpoch ?? 1
+  const groupKey = keyFor(keys, epoch)
+  rememberGroupKey(detail.group.id, groupKey)
+  rememberEpochKeys(detail.group.id, keys)
   let name = detail.group.name
   let emoji = detail.group.emoji ?? null
   if (detail.group.nameCiphertext) {
-    const opened = decryptRecord<{ name: string; emoji?: string | null }>(groupKey, 'group', base64ToBytes(detail.group.nameCiphertext), recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch, version: 1 }))
+    let opened: { name: string; emoji?: string | null } | null = null
+    for (let candidate = epoch; candidate >= 1 && !opened; candidate--) {
+      const key = keys.get(candidate)
+      if (!key) continue
+      try {
+        opened = decryptRecord<{ name: string; emoji?: string | null }>(key, 'group', base64ToBytes(detail.group.nameCiphertext), recordAad({ groupId: 'new', recordId: 'group', type: 'group', epoch: candidate, version: 1 }))
+      } catch {
+        opened = null
+      }
+    }
+    if (!opened) throw new Error('Could not read this group name')
     name = opened.name
     emoji = opened.emoji ?? null
   }
@@ -106,10 +159,11 @@ export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKe
   const names = new Map(detail.members.map((member) => [member.id, member.name]))
   for (const record of detail.records ?? []) {
     if (record.type !== 'expense' && record.type !== 'settlement') continue
+    const recordKeyBytes = keyFor(keys, record.epoch)
     const aad = recordAad({ groupId: detail.group.id, recordId: record.id, type: record.type, epoch: record.epoch, version: record.version })
     const blob = decodeCiphertext(record.ciphertext)
     if (record.type === 'expense') {
-      const plain = decryptRecord<Expense>(groupKey, 'expense', blob, aad)
+      const plain = decryptRecord<Expense>(recordKeyBytes, 'expense', blob, aad)
       expenses.push({
         ...plain,
         id: record.id,
@@ -118,7 +172,7 @@ export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKe
         payers: (plain.payers ?? []).map((payer) => ({ ...payer, name: payer.name || names.get(payer.participantId) || '' })),
       })
     } else {
-      const plain = decryptRecord<Settlement>(groupKey, 'settlement', blob, aad)
+      const plain = decryptRecord<Settlement>(recordKeyBytes, 'settlement', blob, aad)
       settlements.push({ ...plain, id: record.id })
     }
   }
@@ -156,12 +210,12 @@ function decodeCiphertext(value: string) {
 
 /** Comments stay sealed until the expense that holds them is opened. */
 export function decryptComments(detail: GroupDetail & { records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[] }, expenseId: string) {
-  const groupKey = groupKeyOf(detail.group.id)
-  if (!groupKey) return []
+  const held = epochKeysByGroup.get(detail.group.id)
+  if (!held) return []
   const comments: { id: string; body: string; targetId?: string }[] = []
   for (const record of detail.records ?? []) {
     if (record.type !== 'comment') continue
-    const plain = decryptRecord<{ body: string; targetId?: string }>(groupKey, 'comment', decodeCiphertext(record.ciphertext), recordAad({ groupId: detail.group.id, recordId: record.id, type: 'comment', epoch: record.epoch, version: record.version }))
+    const plain = decryptRecord<{ body: string; targetId?: string }>(keyFor(held, record.epoch), 'comment', decodeCiphertext(record.ciphertext), recordAad({ groupId: detail.group.id, recordId: record.id, type: 'comment', epoch: record.epoch, version: record.version }))
     if (!plain.targetId || plain.targetId === expenseId) comments.push({ id: record.id, body: plain.body, targetId: plain.targetId })
   }
   return comments
@@ -199,16 +253,49 @@ export function encryptCommentPayload(groupId: string, epoch: number, recordId: 
 }
 
 export function encryptPhotoBytes(groupId: string, epoch: number, expenseId: string, bytes: Uint8Array) {
-  const groupKey = groupKeyOf(groupId)
+  const groupKey = epochKeysByGroup.get(groupId)?.get(epoch) ?? groupKeyOf(groupId)
   if (!groupKey) throw new Error('Unlock this group first')
   return encryptRecord(groupKey, 'photo', { bytes: bytesToBase64(bytes) }, recordAad({ groupId, recordId: expenseId, type: 'photo', epoch, version: 1 }))
 }
 
 export function decryptPhotoBytes(groupId: string, epoch: number, expenseId: string, blob: Uint8Array) {
-  const groupKey = groupKeyOf(groupId)
-  if (!groupKey) throw new Error('Unlock this group first')
-  const opened = decryptRecord<{ bytes: string }>(groupKey, 'photo', blob, recordAad({ groupId, recordId: expenseId, type: 'photo', epoch, version: 1 }))
-  return base64ToBytes(opened.bytes)
+  const candidates = epochKeysByGroup.get(groupId) ?? new Map<number, Uint8Array>()
+  const current = groupKeyOf(groupId)
+  if (current && !candidates.has(epoch)) candidates.set(epoch, current)
+  for (let candidate = epoch; candidate >= 1; candidate--) {
+    const groupKey = candidates.get(candidate)
+    if (!groupKey) continue
+    try {
+      const opened = decryptRecord<{ bytes: string }>(groupKey, 'photo', blob, recordAad({ groupId, recordId: expenseId, type: 'photo', epoch: candidate, version: 1 }))
+      return base64ToBytes(opened.bytes)
+    } catch {
+      // The receipt may have been sealed under an earlier epoch.
+    }
+  }
+  throw new Error('Could not read this receipt')
+}
+
+export async function sharePendingWraps(
+  detail: { group: { id: string; encryptionEpoch?: number; envelope?: string | null; envelopes?: { epoch: number; sealedKey: string }[] }; pendingWraps?: string[] },
+  identity: IdentityKeyPair,
+  call: (method: string, path: string, body?: unknown) => Promise<unknown>,
+  lookup: (userIds: string[]) => Promise<{ userId: string; boxPublic: string }[]>,
+) {
+  const pending = detail.pendingWraps ?? []
+  if (pending.length === 0) return false
+  const keys = await lookup(pending)
+  if (keys.length === 0) return false
+  const envelopes = detail.group.envelopes ?? []
+  const opened = envelopes.map((row) => ({ epoch: row.epoch, key: openGroupEnvelope(identity, row.sealedKey) }))
+  if (opened.length === 0 && detail.group.envelope) {
+    opened.push({ epoch: detail.group.encryptionEpoch ?? 1, key: openGroupEnvelope(identity, detail.group.envelope) })
+  }
+  if (opened.length === 0) return false
+  await call('POST', `/api/groups/${detail.group.id}/e2e/envelopes`, {
+    epoch: detail.group.encryptionEpoch ?? 1,
+    envelopes: keys.flatMap((person) => opened.map((row) => ({ userId: person.userId, epoch: row.epoch, sealedKey: bytesToBase64(sealTo(base64ToBytes(person.boxPublic), row.key)) }))),
+  })
+  return true
 }
 
 export function newRecordId() {

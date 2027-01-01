@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { bytesToBase64, generateIdentity } from '@divvy/crypto'
-import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, encryptCommentPayload, encryptExpensePayload, encryptSettlementPayload, newRecordId, openBalanceSnapshot, rememberGroupKey, sealBalanceSnapshot } from './groups.ts'
+import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, decryptPhotoBytes, encryptCommentPayload, encryptExpensePayload, encryptPhotoBytes, encryptSettlementPayload, newRecordId, openBalanceSnapshot, rememberGroupKey, sealBalanceSnapshot } from './groups.ts'
 
 describe('encrypted group client math', () => {
   it('creates a sealed group and decrypts an expense into client-side balances', () => {
@@ -151,5 +151,51 @@ describe('encrypted group client math', () => {
     const snapshot = { ...sealed, signerId: 'u1', signPublic: bytesToBase64(identity.signPublic) }
     expect(openBalanceSnapshot(groupId, snapshot)).toMatchObject({ stamp: 'stamp', spendMinor: 250 })
     expect(openBalanceSnapshot(groupId, { ...snapshot, signature: bytesToBase64(identity.boxPublic) })).toBeNull()
+  })
+
+  it('decrypts the group name and an old expense with the epoch that wrote them', async () => {
+    const { encryptRecord, generateGroupKey, recordAad, sealTo, bytesToBase64 } = await import('@divvy/crypto')
+    const identity = generateIdentity()
+    const created = createEncryptedGroupPayload(identity, 'Cabin', '🏠')
+    const groupId = '11111111-1111-4111-8111-111111111111'
+    const expenseId = newRecordId()
+    const expense = { date: '2026-10-27', description: 'Firewood', settlementMinor: 1000, payers: [{ participantId: 'a', minor: 1000 }], shares: [{ participantId: 'a', minor: 500 }, { participantId: 'b', minor: 500 }] }
+    const oldCipher = bytesToBase64(encryptRecord(created.groupKey, 'expense', expense, recordAad({ groupId, recordId: expenseId, type: 'expense', epoch: 1, version: 1 })))
+    const nextKey = generateGroupKey()
+    const detail = decryptGroupDetail({
+      group: {
+        id: groupId, name: 'Encrypted group', encryptionState: 'encrypted', encryptionEpoch: 2,
+        nameCiphertext: created.body.encrypted.nameCiphertext,
+        envelope: bytesToBase64(sealTo(identity.boxPublic, nextKey)),
+        envelopes: [
+          { epoch: 1, sealedKey: created.body.encrypted.envelope },
+          { epoch: 2, sealedKey: bytesToBase64(sealTo(identity.boxPublic, nextKey)) },
+        ],
+        simplify: true,
+      },
+      members: [{ id: 'a', name: 'Alex', removed: false }, { id: 'b', name: 'Sam', removed: false }],
+      yourParticipantId: 'a', nets: [], payments: [], expenses: [], settlements: [], currency: 'USD',
+      records: [{ id: expenseId, type: 'expense', epoch: 1, version: 1, ciphertext: oldCipher }],
+    }, identity)
+    expect(detail.group.name).toBe('Cabin')
+    expect(detail.expenses[0]?.description).toBe('Firewood')
+    rememberGroupKey(groupId, created.groupKey)
+    const photo = encryptPhotoBytes(groupId, 1, expenseId, Uint8Array.of(0xff, 0xd8, 0xff))
+    decryptGroupDetail({
+      group: {
+        id: groupId, name: 'Encrypted group', encryptionState: 'encrypted', encryptionEpoch: 2,
+        nameCiphertext: created.body.encrypted.nameCiphertext,
+        envelope: bytesToBase64(sealTo(identity.boxPublic, nextKey)),
+        envelopes: [
+          { epoch: 1, sealedKey: created.body.encrypted.envelope },
+          { epoch: 2, sealedKey: bytesToBase64(sealTo(identity.boxPublic, nextKey)) },
+        ],
+        simplify: true,
+      },
+      members: [{ id: 'a', name: 'Alex', removed: false }, { id: 'b', name: 'Sam', removed: false }],
+      yourParticipantId: 'a', nets: [], payments: [], expenses: [], settlements: [], currency: 'USD',
+      records: [{ id: expenseId, type: 'expense', epoch: 1, version: 1, ciphertext: oldCipher }],
+    }, identity)
+    expect(decryptPhotoBytes(groupId, 2, expenseId, photo)).toEqual(Uint8Array.of(0xff, 0xd8, 0xff))
   })
 })

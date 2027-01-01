@@ -336,6 +336,7 @@ alter table groups add column if not exists encryption_state text not null defau
 alter table groups add column if not exists encryption_epoch integer not null default 0;
 alter table groups add column if not exists name_ciphertext text;
 alter table groups add column if not exists emoji_ciphertext text;
+alter table groups add column if not exists rotation_pending boolean not null default false;
 alter table participants alter column display_name drop not null;
 
 create table if not exists e2e_group_envelopes (
@@ -366,6 +367,13 @@ create table if not exists e2e_balance_snapshots (
   signature text not null,
   signer_user_id text not null references users(id),
   updated_at timestamptz not null default now()
+);
+
+create table if not exists e2e_pending_wraps (
+  group_id text not null references groups(id) on delete cascade,
+  user_id text not null references users(id),
+  created_at timestamptz not null default now(),
+  primary key (group_id, user_id)
 );
 
 create table if not exists e2e_device_links (
