@@ -63,11 +63,11 @@ export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKe
   }
   const expenses: Expense[] = []
   const settlements: Settlement[] = []
-  const comments: { id: string; body: string; targetId?: string }[] = []
   const names = new Map(detail.members.map((member) => [member.id, member.name]))
   for (const record of detail.records ?? []) {
-    const aad = recordAad({ groupId: detail.group.id, recordId: record.id, type: record.type as 'expense', epoch: record.epoch, version: record.version })
-    const blob = base64ToBytes(record.ciphertext)
+    if (record.type !== 'expense' && record.type !== 'settlement') continue
+    const aad = recordAad({ groupId: detail.group.id, recordId: record.id, type: record.type, epoch: record.epoch, version: record.version })
+    const blob = decodeCiphertext(record.ciphertext)
     if (record.type === 'expense') {
       const plain = decryptRecord<Expense>(groupKey, 'expense', blob, aad)
       expenses.push({
@@ -77,14 +77,9 @@ export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKe
         date: typeof plain.date === 'string' && plain.date ? plain.date : '1970-01-01',
         payers: (plain.payers ?? []).map((payer) => ({ ...payer, name: payer.name || names.get(payer.participantId) || '' })),
       })
-    }
-    if (record.type === 'settlement') {
+    } else {
       const plain = decryptRecord<Settlement>(groupKey, 'settlement', blob, aad)
       settlements.push({ ...plain, id: record.id })
-    }
-    if (record.type === 'comment') {
-      const plain = decryptRecord<{ body: string; targetId?: string }>(groupKey, 'comment', blob, aad)
-      comments.push({ id: record.id, body: plain.body, targetId: plain.targetId })
     }
   }
   const netsMap = participantNets(
@@ -103,8 +98,31 @@ export function decryptGroupDetail(detail: EncryptedDetail, identity: IdentityKe
     settlements,
     nets: detail.members.map((member) => ({ participantId: member.id, netMinor: netsMap.get(member.id) ?? 0 })),
     payments,
-    comments,
+    comments: [],
   } as GroupDetail
+}
+
+function decodeCiphertext(value: string) {
+  if (typeof atob === 'function') {
+    const binary = atob(value)
+    const out = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i)
+    return out
+  }
+  return base64ToBytes(value)
+}
+
+/** Comments stay sealed until the expense that holds them is opened. */
+export function decryptComments(detail: GroupDetail & { records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[] }, expenseId: string) {
+  const groupKey = groupKeyOf(detail.group.id)
+  if (!groupKey) return []
+  const comments: { id: string; body: string; targetId?: string }[] = []
+  for (const record of detail.records ?? []) {
+    if (record.type !== 'comment') continue
+    const plain = decryptRecord<{ body: string; targetId?: string }>(groupKey, 'comment', decodeCiphertext(record.ciphertext), recordAad({ groupId: detail.group.id, recordId: record.id, type: 'comment', epoch: record.epoch, version: record.version }))
+    if (!plain.targetId || plain.targetId === expenseId) comments.push({ id: record.id, body: plain.body, targetId: plain.targetId })
+  }
+  return comments
 }
 
 export function encryptExpensePayload(groupId: string, epoch: number, recordId: string, expense: unknown, version = 1) {

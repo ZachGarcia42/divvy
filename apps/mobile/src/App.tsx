@@ -50,7 +50,7 @@ import { createCooldowns, emailError, LAST_EMAIL_KEY, monotonicNow, normalizeEma
 import { parseE2eConfig, type E2eConfig } from './flows/e2e'
 import { EncryptionSetup, EncryptionUnlock, PasskeyManager } from './Encryption'
 import { cachedIdentity } from './e2e/session'
-import { createEncryptedGroupPayload, decryptGroupDetail, decryptPhotoBytes, encryptCommentPayload, encryptExpensePayload, encryptPhotoBytes, encryptSettlementPayload, groupKeyOf, newRecordId } from './e2e/groups'
+import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, decryptPhotoBytes, encryptCommentPayload, encryptExpensePayload, encryptPhotoBytes, encryptSettlementPayload, groupKeyOf, newRecordId } from './e2e/groups'
 import { encryptedGroupNeedsUpdate, UPDATE_PROMPT } from './flows/e2e'
 
 // expo-secure-store has no web implementation; the web build keeps the session in localStorage.
@@ -708,7 +708,7 @@ function encryptedPhotoDecrypt(groupId: string, group: { encryptionState?: strin
 function ExpenseComments({ detail, expenseId, token, onPosted }: { detail: GroupDetail; expenseId: string; token: string; onPosted: () => void }) {
   const [text, setText] = useState('')
   const encrypted = (detail.group as { encryptionState?: string; encryptionEpoch?: number }).encryptionState === 'encrypted'
-  const comments = (detail.comments ?? []).filter((comment) => !comment.targetId || comment.targetId === expenseId)
+  const comments = encrypted ? decryptComments(detail as never, expenseId) : (detail.comments ?? []).filter((comment) => !comment.targetId || comment.targetId === expenseId)
   return (
     <View style={{ padding: 16, gap: 8 }} testID="expense-comments">
       <Text style={{ fontWeight: '700' }}>Comments</Text>
@@ -1679,7 +1679,7 @@ function Ledger({
       </View>
     )
   } else if (screen === 'groupActivity') {
-    body = <ActivityScreen group={groupIcon(detail.group)} feed={groupFeed.state} youId={youId} today={today} onBack={() => { stepBack() }} onOpen={openFeedEntry} onMore={groupFeed.more} onRetry={groupFeed.retry} onEmptyAction={() => setAdding({ edit: null })} />
+    body = <ActivityScreen group={groupIcon(detail.group)} feed={groupFeed.state} youId={youId} today={today} settlements={detail.settlements} onBack={() => { stepBack() }} onOpen={openFeedEntry} onMore={groupFeed.more} onRetry={groupFeed.retry} onEmptyAction={() => setAdding({ edit: null })} />
   } else if (screen === 'settle') {
     body = <SettleScreen detail={detail} busyKey={busyKey} youPay={home.you.pay} onBack={() => { stepBack() }} onRecord={record} onUndo={(id) => { void undo(id) }} onPayLink={openPayLink} onAddPayNames={() => { setEditingPay(true); setScreen('account') }} />
   } else if (screen === 'expense') {

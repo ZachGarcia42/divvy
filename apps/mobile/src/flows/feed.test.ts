@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   PAGE_SIZE, LOAD_AHEAD_PX, TONE_ICON, originStays, returnsToFeed, type FeedOrigin, canLoadMore, changeSummary, clockText, datedLine, emptyFeed, feedArrived, feedFailed, feedPath, feedRefreshed, feedRequested, feedRow, feedSnack, feedTarget, feedView,
-  groupFeedByDay, localDay, shouldAutoLoad,
+  fillSettlementAmount, groupFeedByDay, localDay, shouldAutoLoad,
   SECTION_ROWS, activeChip, buildSections, dayLabel, emptySections, feedChips, sectionsArrived, sectionsAsFeed, sectionsFailed, sectionsMissing, sectionsPath, sectionsRequested, sectionsUnavailable,
   type FeedEntry,
 } from './feed'
@@ -126,6 +126,7 @@ describe('rows', () => {
     const base = { target: { type: 'settlement' as const, id: 's1', label: '', live: true }, from: { id: 'maya', name: 'Maya' }, to: { id: 'me', name: 'Zach' }, amountMinor: 2500 }
     expect(row(entry('a', { ...base, kind: 'settlement.created', actor: { id: 'maya', name: 'Maya' } }))).toMatchObject({ title: 'Maya paid you', amount: '$25.00', tone: 'settle', struckAmount: false })
     expect(row(entry('a', { ...base, kind: 'settlement.created', target: { ...base.target, live: false } })).struckAmount).toBe(true)
+    expect(fillSettlementAmount(entry('a', { ...base, kind: 'settlement.created', amountMinor: 0 }), [{ id: 's1', minor: 2500 }]).amountMinor).toBe(2500)
     expect(row(entry('a', { ...base, kind: 'settlement.deleted', undo: true, target: { ...base.target, live: false } }))).toMatchObject({ title: 'You undid a payment', details: ['Maya paid you'], tone: 'undo' })
   })
 

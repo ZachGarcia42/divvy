@@ -64,6 +64,8 @@ A write with an epoch older than the group's current epoch returns 409 `STALE_EP
 
 p95 over 5 runs on scratch: open a 1,000-expense 50-member group 2.0 s mobile / 1.5 s web; home with 100 groups 2.0 s; 5 MB photo encrypt+upload or download+decrypt 3 s on Wi-Fi; feed and charts at most 1.5× the current plaintext time; memory growth under 150 MB with no OOM.
 
+Repeat the web cold open with `DIVVY_PERF_URL=https://divvy-scratch.mooo.com npx tsx apps/api/scripts/perf-cold-open.mjs`. The script signs in a fresh tester, seeds the group, opens it 5 times in headless Chrome, and prints the median and p95. It refuses the live host and does not print the recovery code.
+
 ## Rollback
 
 Turn the flag off. Existing plaintext groups keep working. Encrypted groups already created stay encrypted in storage; with the flag off, old clients are not asked to open them through the new gate only when the server still sees `encryption_state = encrypted`. Do not delete ciphertext or plaintext.

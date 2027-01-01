@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { generateIdentity } from '@divvy/crypto'
-import { createEncryptedGroupPayload, decryptGroupDetail, encryptCommentPayload, encryptExpensePayload, encryptSettlementPayload, newRecordId, rememberGroupKey } from './groups.ts'
+import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, encryptCommentPayload, encryptExpensePayload, encryptSettlementPayload, newRecordId, rememberGroupKey } from './groups.ts'
 
 describe('encrypted group client math', () => {
   it('creates a sealed group and decrypts an expense into client-side balances', () => {
@@ -86,7 +86,8 @@ describe('encrypted group client math', () => {
         { id: settlementId, type: 'settlement', epoch: 1, version: 1, ciphertext: settlement.ciphertext },
       ],
     }, identity)
-    expect(detail.comments?.[0]).toMatchObject({ id: commentId, body: 'Bring the canoe', targetId: 'expense-1' })
+    expect(detail.comments ?? []).toEqual([])
+    expect(decryptComments(detail as never, 'expense-1')[0]).toMatchObject({ id: commentId, body: 'Bring the canoe', targetId: 'expense-1' })
     expect(detail.settlements[0]).toMatchObject({ id: settlementId, minor: 500 })
   })
 })
