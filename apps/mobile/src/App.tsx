@@ -988,11 +988,11 @@ function Ledger({
       }
       const next = await openEncryptedOrPlain(token, groupId)
       if (!cancelled) setDetail(next)
-      const identity = cachedIdentity()
-      if (!cancelled && identity && (next.group as { encryptionState?: string }).encryptionState === 'encrypted') {
+      const unlocked = cachedIdentity()
+      if (!cancelled && unlocked && (next.group as { encryptionState?: string }).encryptionState === 'encrypted') {
         const raf = globalThis.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0))
         raf(() => {
-          void sharePendingWraps(next as never, identity, (method, path, body) => call(token, path, { method, body: body === undefined ? undefined : JSON.stringify(body) }), async (userIds) => {
+          void sharePendingWraps(next as never, unlocked, (method, path, body) => call(token, path, { method, body: body === undefined ? undefined : JSON.stringify(body) }), async (userIds) => {
             const found = await call<{ keys: { userId: string; boxPublic: string }[] }>(token, '/api/e2e/directory', { method: 'POST', body: JSON.stringify({ userIds }) })
             return found.keys
           }).catch(() => undefined)
