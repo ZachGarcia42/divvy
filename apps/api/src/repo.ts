@@ -1615,6 +1615,10 @@ export class Repo {
   }
 
   async charts(actor: Actor, groupId: string, from?: string, to?: string) {
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state === 'encrypted') {
+      throw new LedgerError('ENCRYPTED', 'Charts for this encrypted group are built on the device')
+    }
     const { group } = await this.requireMember(actor, groupId)
     const today = calendarDateInTimeZone(group.timezone, this.deps.now())
     const start = from ?? `${today.slice(0, 7)}-01`
@@ -2237,6 +2241,20 @@ export class Repo {
     shares: { participantId: string; minor: number }[]
   }) {
     const { group } = await this.requireMember(actor, groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state === 'encrypted') {
+      const extra = input as { epoch?: number; ciphertext?: string }
+      assertCurrentEpoch(Number(encryption.encryption_epoch), extra.epoch)
+      if (typeof extra.ciphertext !== 'string') throw new LedgerError('BAD_CIPHERTEXT', 'Encrypted recurrences must be sent as ciphertext')
+      const id = newId()
+      await this.sql.query(
+        `insert into recurrences (id, group_id, description, category_id, kind, settlement_minor, payers, shares, frequency, start_date, next_date)
+         values ($1,$2,'','cat_general','expense',0,'[]','[]',$3,$4,$4)`,
+        [id, groupId, input.frequency, input.startDate],
+      )
+      await putRecord(this.sql, groupId, id, 'recurrence', Number(encryption.encryption_epoch), 1, extra.ciphertext, this.deps.now().toISOString())
+      return { id }
+    }
     const today = calendarDateInTimeZone(group.timezone, this.deps.now())
     const next = nextOccurrence(input.startDate, input.frequency, today, input.endDate)
     if (!next) throw new LedgerError('BAD_DATE', 'That recurrence has no upcoming date')
@@ -2272,6 +2290,8 @@ export class Repo {
       `select id, timezone, settlement_currency from groups`,
     )
     for (const group of groups) {
+      const encryption = await groupEncryption(this.sql, group.id)
+      if (encryption?.encryption_state === 'encrypted' && !(await this.one(`select 1 as ok from groups where id = $1 and plaintext_retained = true`, [group.id]))) continue
       let today = '1970-01-01'
       try {
         today = calendarDateInTimeZone(group.timezone, this.deps.now())

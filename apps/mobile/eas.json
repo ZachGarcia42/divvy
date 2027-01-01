@@ -43,15 +43,19 @@
       "autoIncrement": true
     },
     "e2e-scratch": {
-      "distribution": "internal",
+      "distribution": "store",
       "developmentClient": false,
       "android": {
         "buildType": "apk",
-        "gradleCommand": ":app:assembleDebug"
+        "gradleCommand": ":app:assembleRelease"
+      },
+      "ios": {
+        "credentialsSource": "local",
+        "autoIncrement": true
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://e2e-scratch.invalid",
-        "EXPO_PUBLIC_E2E_RP_ID": "e2e-scratch.invalid"
+        "EXPO_PUBLIC_API_URL": "https://divvy-scratch.mooo.com",
+        "EXPO_PUBLIC_E2E_RP_ID": "divvy-scratch.mooo.com"
       }
     }
   },
