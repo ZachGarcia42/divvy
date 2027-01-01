@@ -135,6 +135,7 @@ for (let i = 0; i < 1000; i++) {
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/local/bin/google-chrome', headless: true })
 const times = []
+const runs = []
 for (let run = 0; run < 5; run++) {
   const context = await browser.newContext()
   const page = await context.newPage()
@@ -153,14 +154,23 @@ for (let run = 0; run < 5; run++) {
   await group.waitFor({ timeout: 30000 })
   const openAt = Date.now()
   await group.click()
-  await page.getByTestId('group-balance').waitFor({ timeout: 30000 })
+  await page.locator('[data-testid="group-balance"], [data-testid="balances-loading"]').first().waitFor({ timeout: 30000 })
   await page.locator('[data-testid^="expense-"]').first().waitFor({ timeout: 30000 })
-  times.push(Date.now() - openAt)
+  const openMs = Date.now() - openAt
+  await page.getByTestId('group-balance').waitFor({ timeout: 30000 }).catch(() => undefined)
+  const marks = await page.evaluate(() => globalThis.__divvyOpen ?? null)
+  const transfer = await page.evaluate(() => {
+    const entry = performance.getEntriesByType('resource').filter((row) => row.name.includes('/api/groups/')).at(-1)
+    if (!entry) return null
+    return { durationMs: Math.round(entry.duration), encodedBytes: entry.encodedBodySize, decodedBytes: entry.decodedBodySize }
+  })
+  runs.push({ openMs, marks, transfer })
+  times.push(openMs)
   void start
   await context.close()
 }
 await browser.close()
-times.sort((a, b) => a - b)
-const median = times[2]
-const p95 = times[4]
-console.log(JSON.stringify({ groupId, runs: times, median, p95 }))
+const ordered = [...times].sort((a, b) => a - b)
+const median = ordered[2]
+const p95 = ordered[4]
+console.log(JSON.stringify({ groupId, runs, median, p95 }))

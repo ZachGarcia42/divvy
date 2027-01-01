@@ -67,6 +67,7 @@ export async function listRecords(sql: Sql, groupId: string) {
 
 export function recordStamp(records: { record_id: string; record_type: string; epoch: number; version: number }[]) {
   const lines = records
+    .filter((row) => row.record_type === 'expense' || row.record_type === 'settlement')
     .map((row) => `${row.record_type}|${row.record_id}|${Number(row.epoch)}|${Number(row.version)}`)
     .sort()
     .join('\n')

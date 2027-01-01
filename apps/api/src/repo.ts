@@ -680,7 +680,7 @@ export class Repo {
       [group.id],
     )
     const snapshotReady = Boolean(snapshot && snapshot.stamp === stamp && Number(snapshot.epoch) === Number(encryption.encryption_epoch) && snapshot.sign_public)
-    const shown = page && snapshotReady ? visible : records
+    const shown = page ? visible : records
     return {
       group: {
         ...publicGroup(group),

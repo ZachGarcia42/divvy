@@ -697,25 +697,36 @@ function useSectionPages(token: string, open: Record<string, boolean>, enabled: 
 
 async function openEncryptedOrPlain(token: string, groupId: string): Promise<GroupDetail> {
   const identity = cachedIdentity()
+  const started = performance.now()
   const page = await call<GroupDetail & { records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]; recordStamp?: string; recordsComplete?: boolean; balanceSnapshot?: { epoch: number; stamp: string; ciphertext: string; signature: string; signerId: string; signPublic: string } | null; group: GroupDetail['group'] & { encryptionState?: string; encryptionEpoch?: number } }>(token, identity ? `/api/groups/${groupId}?records=page&limit=50` : `/api/groups/${groupId}`)
   if (encryptedGroupNeedsUpdate(page.group)) throw new Error(UPDATE_PROMPT)
   if (!identity || page.group.encryptionState !== 'encrypted') return page
+  const networkMs = Math.round(performance.now() - started)
+  const decryptAt = performance.now()
+  const opened = decryptGroupDetail(page as never, identity)
   const snapshot = page.balanceSnapshot
-  const opened = snapshot ? decryptGroupDetail(page as never, identity) : null
   const balances = snapshot && snapshot.stamp === page.recordStamp ? openBalanceSnapshot(groupId, snapshot) : null
-  if (opened && balances && balances.stamp === page.recordStamp) {
-    void call<typeof page>(token, `/api/groups/${groupId}`).then((full) => {
+  const decryptMs = Math.round(performance.now() - decryptAt)
+  const snapshotState = balances && balances.stamp === page.recordStamp ? 'hit' : 'miss'
+  const mark = (extra: Record<string, unknown>) => {
+    const host = globalThis as { __divvyOpen?: Record<string, unknown> }
+    host.__divvyOpen = { networkMs, decryptMs, snapshot: snapshotState, records: page.records?.length ?? 0, complete: Boolean(page.recordsComplete), ...extra }
+  }
+  mark({ renderMs: null, balanceMs: snapshotState === 'hit' ? decryptMs : null })
+  const finish = () => {
+    void call<typeof page>(token, `/api/groups/${groupId}`).then(async (full) => {
       const complete = decryptGroupDetail(full as never, identity)
       setDetailLater?.(complete)
+      const stamp = full.recordStamp ?? await recordStamp(full.records ?? [])
+      if (snapshotState === 'miss') {
+        void call(token, `/api/groups/${groupId}/e2e/balances`, { method: 'POST', body: JSON.stringify(sealBalanceSnapshot(identity, groupId, page.group.encryptionEpoch ?? 1, stamp, complete)) }).catch(() => undefined)
+      }
+      mark({ balanceMs: Math.round(performance.now() - started) })
     }).catch(() => undefined)
-    return { ...opened, nets: balances.nets, payments: balances.payments, spendMinor: balances.spendMinor }
   }
-  const full = page.recordsComplete ? page : await call<typeof page>(token, `/api/groups/${groupId}`)
-  const complete = decryptGroupDetail(full as never, identity)
-  const stamp = full.recordStamp ?? await recordStamp(full.records ?? [])
-  const epoch = page.group.encryptionEpoch ?? 1
-  void call(token, `/api/groups/${groupId}/e2e/balances`, { method: 'POST', body: JSON.stringify(sealBalanceSnapshot(identity, groupId, epoch, stamp, complete)) }).catch(() => undefined)
-  return complete
+  setTimeout(finish, 0)
+  if (balances && balances.stamp === page.recordStamp) return { ...opened, nets: balances.nets, payments: balances.payments, spendMinor: balances.spendMinor }
+  return { ...opened, balancesPending: true }
 }
 
 let setDetailLater: ((detail: GroupDetail) => void) | null = null

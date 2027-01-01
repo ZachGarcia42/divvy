@@ -664,9 +664,11 @@ export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, o
       {banner}
       <View style={k.hero}>
         <Text style={k.heroK}>Your balance</Text>
-        <Text style={k.heroV} testID="group-balance">{youNet === 0 ? 'Settled up' : signedMoney(youNet, detail.currency)}</Text>
+        {detail.balancesPending
+          ? <Text style={k.heroV} testID="balances-loading">Balances loading</Text>
+          : <Text style={k.heroV} testID="group-balance">{youNet === 0 ? 'Settled up' : signedMoney(youNet, detail.currency)}</Text>}
         <Text style={k.heroS}>
-          {youNet === 0 ? `Group spend ${formatMoney(spend, detail.currency)}` : `${youNet > 0 ? 'You are owed' : 'You owe'} · Group spend ${formatMoney(spend, detail.currency)}`}
+          {detail.balancesPending ? 'Reading the rest of this group' : youNet === 0 ? `Group spend ${formatMoney(spend, detail.currency)}` : `${youNet > 0 ? 'You are owed' : 'You owe'} · Group spend ${formatMoney(spend, detail.currency)}`}
         </Text>
       </View>
       <Eyebrow>Who pays whom</Eyebrow>

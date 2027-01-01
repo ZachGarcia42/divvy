@@ -329,7 +329,18 @@ describe('encrypted new groups', () => {
     }
     const before = await alex.call('GET', `/api/groups/${groupId}?records=page&limit=2`)
     expect(before.status).toBe(200)
-    expect(before.json.recordsComplete).toBe(true)
+    expect(before.json.records.filter((row: { type: string }) => row.type === 'expense')).toHaveLength(2)
+    expect(before.json.recordsComplete).toBe(false)
+    const stampBeforeComment = before.json.recordStamp
+    await alex.call('POST', `/api/groups/${groupId}/comments`, {
+      id: '55555555-5555-4555-8555-555555555555',
+      targetType: 'expense',
+      targetId: '44444444-4444-4444-8444-444444444440',
+      epoch: 1,
+      ciphertext: bytesToBase64(encryptRecord(groupKey, 'comment', { body: SECRET }, recordAad({ groupId, recordId: '55555555-5555-4555-8555-555555555555', type: 'comment', epoch: 1, version: 1 }))),
+    })
+    const afterComment = await alex.call('GET', `/api/groups/${groupId}?records=page&limit=2`)
+    expect(afterComment.json.recordStamp).toBe(stampBeforeComment)
     expect(JSON.stringify(before.json)).not.toContain(SECRET)
     const full = await alex.call('GET', `/api/groups/${groupId}`)
     const saved = await alex.call('POST', `/api/groups/${groupId}/e2e/balances`, {

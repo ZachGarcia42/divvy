@@ -55,7 +55,7 @@ type EncryptedDetail = GroupDetail & {
 }
 
 export async function recordStamp(records: { id: string; type: string; epoch: number; version: number }[]) {
-  const lines = records.map((row) => `${row.type}|${row.id}|${row.epoch}|${row.version}`).sort().join('\n')
+  const lines = records.filter((row) => row.type === 'expense' || row.type === 'settlement').map((row) => `${row.type}|${row.id}|${row.epoch}|${row.version}`).sort().join('\n')
   const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(lines))
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
