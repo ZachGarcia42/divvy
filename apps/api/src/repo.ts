@@ -671,7 +671,7 @@ export class Repo {
     const stamp = recordStamp(records)
     const expenses = records.filter((row) => row.record_type === 'expense').sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)) || b.record_id.localeCompare(a.record_id))
     const visible = page
-      ? [...records.filter((row) => row.record_type !== 'expense'), ...expenses.slice(0, page.limit)]
+      ? [...records.filter((row) => row.record_type === 'member'), ...expenses.slice(0, page.limit)]
       : records
     const snapshot = await this.one<{ epoch: number; stamp: string; ciphertext: string; signature: string; signer_user_id: string; sign_public: string | null }>(
       `select s.epoch, s.stamp, s.ciphertext, s.signature, s.signer_user_id, i.sign_public
@@ -713,6 +713,44 @@ export class Repo {
         ? { epoch: Number(snapshot.epoch), stamp: snapshot.stamp, ciphertext: snapshot.ciphertext, signature: snapshot.signature, signerId: snapshot.signer_user_id, signPublic: snapshot.sign_public }
         : null,
       currency: group.settlement_currency,
+    }
+  }
+
+  async syncEncryptedGroup(actor: Actor, groupId: string, query: { stamp?: string; epoch?: string; since?: string }) {
+    await this.requireMember(actor, groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state !== 'encrypted') throw new LedgerError('NOT_FOUND', 'Not found')
+    const records = await listRecords(this.sql, groupId)
+    const stamp = recordStamp(records)
+    const epoch = Number(encryption.encryption_epoch)
+    if (query.stamp === stamp && Number(query.epoch) === epoch) return { unchanged: true, stamp, epoch }
+    const since = query.since && !Number.isNaN(Date.parse(query.since)) ? query.since : null
+    const changed = records.filter((row) => (row.record_type === 'expense' || row.record_type === 'settlement') && (!since || String(row.updated_at) > since))
+    const detail = await this.encryptedGroupDetail(actor, await this.mustGroup(groupId), encryption)
+    return {
+      unchanged: false,
+      stamp,
+      epoch,
+      since: new Date().toISOString(),
+      records: changed.map((row) => ({ id: row.record_id, type: row.record_type, epoch: Number(row.epoch), version: Number(row.version), ciphertext: row.ciphertext })),
+      balanceSnapshot: detail.balanceSnapshot,
+    }
+  }
+
+  async pageEncryptedRecords(actor: Actor, groupId: string, cursor: string | null, limit: number) {
+    await this.requireMember(actor, groupId)
+    const encryption = await groupEncryption(this.sql, groupId)
+    if (encryption?.encryption_state !== 'encrypted') throw new LedgerError('NOT_FOUND', 'Not found')
+    const records = (await listRecords(this.sql, groupId))
+      .filter((row) => row.record_type === 'expense' || row.record_type === 'settlement')
+      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)) || b.record_id.localeCompare(a.record_id))
+    const cursorOf = (row: { updated_at: string | Date; record_id: string }) => `${row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at)}|${row.record_id}`
+    const start = cursor ? records.findIndex((row) => cursorOf(row) === cursor) + 1 : 0
+    const slice = records.slice(Math.max(start, 0), Math.max(start, 0) + limit)
+    const last = slice.at(-1)
+    return {
+      records: slice.map((row) => ({ id: row.record_id, type: row.record_type, epoch: Number(row.epoch), version: Number(row.version), ciphertext: row.ciphertext })),
+      nextCursor: last && start + slice.length < records.length ? cursorOf(last) : null,
     }
   }
 

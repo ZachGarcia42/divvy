@@ -134,15 +134,8 @@ for (let i = 0; i < 1000; i++) {
 }
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH ?? '/usr/local/bin/google-chrome', headless: true })
-const times = []
-const runs = []
-for (let run = 0; run < 5; run++) {
-  const context = await browser.newContext()
-  const page = await context.newPage()
-  await page.addInitScript((sessionToken) => {
-    localStorage.setItem('divvy.session', sessionToken)
-  }, token)
-  const start = Date.now()
+
+async function signIn(page) {
   await page.goto(`${base}/app/`, { waitUntil: 'domcontentloaded' })
   await page.getByText(/Skip|Unlock encryption/).first().waitFor({ timeout: 30000 })
   const skip = page.getByText('Skip', { exact: true })
@@ -150,27 +143,57 @@ for (let run = 0; run < 5; run++) {
   await page.getByTestId('e2e-unlock').waitFor({ timeout: 30000 })
   await page.getByTestId('e2e-unlock-recovery').fill(recovery)
   await page.getByTestId('e2e-unlock-recovery-go').click()
+  try {
+    await page.getByTestId(`group-${groupId}`).waitFor({ timeout: 30000 })
+  } catch (error) {
+    throw error
+  }
+}
+
+async function openOnce(page) {
   const group = page.getByTestId(`group-${groupId}`)
   await group.waitFor({ timeout: 30000 })
-  const openAt = Date.now()
+  await page.evaluate(() => {
+    globalThis.__divvyClick = 0
+    document.addEventListener('click', () => { globalThis.__divvyClick = performance.now() }, { capture: true, once: true })
+  })
   await group.click()
   await page.locator('[data-testid="group-balance"], [data-testid="balances-loading"]').first().waitFor({ timeout: 30000 })
-  await page.locator('[data-testid^="expense-"]').first().waitFor({ timeout: 30000 })
-  const openMs = Date.now() - openAt
+  if (!(await page.locator('[data-testid^="expense-"]').count())) await page.locator('[data-testid^="expense-"]').first().waitFor({ timeout: 30000 })
+  const openMs = await page.evaluate(() => {
+    return Math.round(performance.now() - (globalThis.__divvyClick || performance.now()))
+  })
   await page.getByTestId('group-balance').waitFor({ timeout: 30000 }).catch(() => undefined)
   const marks = await page.evaluate(() => globalThis.__divvyOpen ?? null)
-  const transfer = await page.evaluate(() => {
-    const entry = performance.getEntriesByType('resource').filter((row) => row.name.includes('/api/groups/')).at(-1)
-    if (!entry) return null
-    return { durationMs: Math.round(entry.duration), encodedBytes: entry.encodedBodySize, decodedBytes: entry.decodedBodySize }
-  })
-  runs.push({ openMs, marks, transfer })
-  times.push(openMs)
-  void start
+  return { openMs, marks }
+}
+
+function summary(samples) {
+  const ordered = samples.map((row) => row.openMs).sort((a, b) => a - b)
+  return { runs: samples, median: ordered[2], p95: ordered[4] }
+}
+
+const cold = []
+for (let run = 0; run < 5; run++) {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  await page.addInitScript((sessionToken) => { localStorage.setItem('divvy.session', sessionToken) }, token)
+  await signIn(page)
+  cold.push(await openOnce(page))
   await context.close()
 }
+
+const warmContext = await browser.newContext()
+const warmPage = await warmContext.newPage()
+await warmPage.addInitScript((sessionToken) => { localStorage.setItem('divvy.session', sessionToken) }, token)
+await signIn(warmPage)
+await openOnce(warmPage)
+await warmPage.getByTestId('back-to-groups').click()
+const warm = []
+for (let run = 0; run < 5; run++) {
+  warm.push(await openOnce(warmPage))
+  await warmPage.getByTestId('back-to-groups').click()
+}
+await warmContext.close()
 await browser.close()
-const ordered = [...times].sort((a, b) => a - b)
-const median = ordered[2]
-const p95 = ordered[4]
-console.log(JSON.stringify({ groupId, runs, median, p95 }))
+console.log(JSON.stringify({ groupId, cold: summary(cold), warm: summary(warm) }))

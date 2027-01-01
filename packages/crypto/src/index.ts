@@ -14,6 +14,8 @@ export {
 } from './constants.ts'
 export { utf8, fromUtf8, concatBytes, bytesToBase64, base64ToBytes, bytesToBase64Url, base64UrlToBytes, randomBytes, timingSafeEqual } from './bytes.ts'
 export { aeadEncrypt, aeadDecrypt } from './aead.ts'
+export { hkdf } from '@noble/hashes/hkdf.js'
+export { sha256 } from '@noble/hashes/sha2.js'
 export { wrappingKeyFromPrf, wrappingKeyFromRecovery, wrappingKeyFromPassphrase, normalizeRecoveryCode } from './kdf.ts'
 export { generateRecoveryCode, formatRecoveryCode, recoveryCodeLooksValid, recoveryEntropyBits } from './recovery.ts'
 export {

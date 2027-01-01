@@ -721,6 +721,15 @@ export function createApp(sql: Sql, options?: {
     requireE2e()
     return c.json(await repo.saveBalanceSnapshot(await actor(c), c.req.param('id'), await c.req.json()))
   })
+  app.get('/api/groups/:id/e2e/sync', async (c) => {
+    requireE2e()
+    return c.json(await repo.syncEncryptedGroup(await actor(c), c.req.param('id'), { stamp: c.req.query('stamp'), epoch: c.req.query('epoch'), since: c.req.query('since') }))
+  })
+  app.get('/api/groups/:id/e2e/records', async (c) => {
+    requireE2e()
+    const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') ?? 50) || 50))
+    return c.json(await repo.pageEncryptedRecords(await actor(c), c.req.param('id'), c.req.query('cursor') ?? null, limit))
+  })
   app.patch('/api/groups/:id', async (c) => {
     const body = await c.req.json()
     return c.json(await repo.updateGroup(await actor(c), c.req.param('id'), body, c.req.header('x-divvy-client') ?? ''))

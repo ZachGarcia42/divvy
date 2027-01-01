@@ -49,7 +49,8 @@ import { nameAskedKey, shouldAskName } from './flows/names'
 import { createCooldowns, emailError, LAST_EMAIL_KEY, monotonicNow, normalizeEmail, sendErrorMessage, verifyFailure, signInBack, signInStage } from './flows/signin'
 import { parseE2eConfig, type E2eConfig } from './flows/e2e'
 import { EncryptionSetup, EncryptionUnlock, PasskeyManager } from './Encryption'
-import { cachedIdentity } from './e2e/session'
+import { cachedIdentity, rememberIdentity } from './e2e/session'
+import { clearGroupCache, dropGroupCache, lockGroupCache, peekGroupCache, readGroupCache, unlockGroupCache, writeGroupCache } from './e2e/cache'
 import { createEncryptedGroupPayload, decryptComments, decryptGroupDetail, decryptPhotoBytes, encryptCommentPayload, encryptExpensePayload, encryptPhotoBytes, encryptSettlementPayload, groupKeyOf, newRecordId, openBalanceSnapshot, recordStamp, sealBalanceSnapshot } from './e2e/groups'
 import { encryptedGroupNeedsUpdate, UPDATE_PROMPT } from './flows/e2e'
 
@@ -248,15 +249,15 @@ function AppScreens() {
       key={token}
       // A screen that throws must not reopen at the next launch (that turned one bad render into a crash loop).
       onError={() => { AsyncStorage.removeItem(LAST_GROUP_KEY).catch(() => undefined) }}
-      onSignOut={() => { forgetInvite(); setToken(null) }}
+      onSignOut={() => { forgetInvite(); rememberIdentity(null); lockGroupCache(); void clearGroupCache(); setToken(null) }}
     >
       <SignedIn
         token={token}
         inviteToken={inviteToken}
         onInviteHandled={forgetInvite}
-        onSignedOut={() => { forgetInvite(); setToken(null) }}
-        onAccountDeleted={() => { forgetInvite(); setDeletedToast(true); setToken(null) }}
-        onSessionExpired={() => setToken(null)}
+        onSignedOut={() => { forgetInvite(); rememberIdentity(null); lockGroupCache(); void clearGroupCache(); setToken(null) }}
+        onAccountDeleted={() => { forgetInvite(); rememberIdentity(null); lockGroupCache(); void clearGroupCache(); setDeletedToast(true); setToken(null) }}
+        onSessionExpired={() => { rememberIdentity(null); lockGroupCache(); void clearGroupCache(); setToken(null) }}
       />
     </ErrorBoundary>
   )
@@ -714,19 +715,35 @@ async function openEncryptedOrPlain(token: string, groupId: string): Promise<Gro
   }
   mark({ renderMs: null, balanceMs: snapshotState === 'hit' ? decryptMs : null })
   const finish = () => {
-    void call<typeof page>(token, `/api/groups/${groupId}`).then(async (full) => {
-      const complete = decryptGroupDetail(full as never, identity)
+    void (async () => {
+      const records = [...(page.records ?? [])]
+      let cursor: string | null = null
+      for (let pageNo = 0; pageNo < 40; pageNo++) {
+        const next: { records: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]; nextCursor: string | null } = await call(token, `/api/groups/${groupId}/e2e/records?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`)
+        records.push(...next.records.filter((row) => !records.some((seen) => seen.id === row.id && seen.type === row.type)))
+        cursor = next.nextCursor
+        if (!cursor) break
+      }
+      const complete = decryptGroupDetail({ ...page, records } as never, identity)
       setDetailLater?.(complete)
-      const stamp = full.recordStamp ?? await recordStamp(full.records ?? [])
+      const stamp = page.recordStamp ?? await recordStamp(records)
       if (snapshotState === 'miss') {
         void call(token, `/api/groups/${groupId}/e2e/balances`, { method: 'POST', body: JSON.stringify(sealBalanceSnapshot(identity, groupId, page.group.encryptionEpoch ?? 1, stamp, complete)) }).catch(() => undefined)
       }
+      void writeGroupCache(groupId, { epoch: page.group.encryptionEpoch ?? 1, stamp, since: new Date().toISOString(), detail: complete })
       mark({ balanceMs: Math.round(performance.now() - started) })
-    }).catch(() => undefined)
+    })().catch(() => undefined)
   }
-  setTimeout(finish, 0)
-  if (balances && balances.stamp === page.recordStamp) return { ...opened, nets: balances.nets, payments: balances.payments, spendMinor: balances.spendMinor }
-  return { ...opened, balancesPending: true }
+  const raf = globalThis.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0))
+  raf(() => {
+    const idle = (globalThis as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 0))
+    idle(finish)
+  })
+  const shown = balances && balances.stamp === page.recordStamp
+    ? { ...opened, nets: balances.nets, payments: balances.payments, spendMinor: balances.spendMinor }
+    : { ...opened, balancesPending: true }
+  void writeGroupCache(groupId, { epoch: page.group.encryptionEpoch ?? 1, stamp: page.recordStamp ?? '', since: new Date().toISOString(), detail: shown })
+  return shown
 }
 
 let setDetailLater: ((detail: GroupDetail) => void) | null = null
@@ -930,7 +947,35 @@ function Ledger({
     let cancelled = false
     setDetail((current) => (current?.group.id === groupId ? current : null))
     setDetailLater = (next) => { if (!cancelled) setDetail(next) }
-    void openEncryptedOrPlain(token, groupId).then((next) => { if (!cancelled) setDetail(next) })
+    void (async () => {
+      const identity = cachedIdentity()
+      if (identity) unlockGroupCache(identity)
+      const cached = identity ? (peekGroupCache(groupId) ?? await readGroupCache(groupId)) : null
+      if (cached && !cancelled) {
+        setDetail(cached.detail)
+        const host = globalThis as { __divvyOpen?: Record<string, unknown> }
+        host.__divvyOpen = { networkMs: 0, decryptMs: 0, snapshot: 'cache', records: cached.detail.expenses.length, complete: false, renderMs: 0, balanceMs: 0 }
+        const raf = globalThis.requestAnimationFrame ?? ((cb: () => void) => setTimeout(cb, 0))
+        raf(() => raf(() => {
+          const idle = (globalThis as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 0))
+          idle(() => {
+            void call<{ unchanged: boolean; stamp: string; epoch: number; since?: string; records?: { id: string; type: string; epoch: number; version: number; ciphertext: string }[]; balanceSnapshot?: { epoch: number; stamp: string; ciphertext: string; signature: string; signerId: string; signPublic: string } | null }>(token, `/api/groups/${groupId}/e2e/sync?stamp=${encodeURIComponent(cached.stamp)}&epoch=${cached.epoch}&since=${encodeURIComponent(cached.since)}`).then((sync) => {
+              if (cancelled) return
+              if (sync.epoch !== cached.epoch) {
+                void dropGroupCache(groupId)
+                setDetailTick((n) => n + 1)
+                return
+              }
+              if (sync.unchanged) return
+              void openEncryptedOrPlain(token, groupId).then((next) => { if (!cancelled) setDetail(next) })
+            }).catch(() => undefined)
+          })
+        }))
+        return
+      }
+      const next = await openEncryptedOrPlain(token, groupId)
+      if (!cancelled) setDetail(next)
+    })()
       .catch((reason: Error) => { if (!cancelled) setError(reason.message) })
     return () => { cancelled = true }
   }, [token, groupId, detailTick])
@@ -1252,6 +1297,8 @@ function Ledger({
     setExpenseId(null)
     setGroupId(id)
     setScreen('group')
+    const cached = peekGroupCache(id)
+    if (cached) setDetail(cached.detail)
     setDetailTick((n) => n + 1)
   }
 
