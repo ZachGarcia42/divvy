@@ -23,7 +23,6 @@ import {
   paymentBetween,
   personalChartShares,
   retargetSettlement,
-  sharesFromDefault,
   settleItemizedBill,
   sharesFromItems,
   simplifyNets,
@@ -371,26 +370,6 @@ describe('itemization, defaults, dates', () => {
       { id: anna, weight: 60 },
       { id: bob, weight: null },
     ])).toEqual({ type: 'equal', participantIds: [anna, bob] })
-    expect(sharesFromDefault(1000, [anna, bob], { [anna]: 60, [bob]: 40 })).toEqual([
-      { participantId: anna, minor: 600 },
-      { participantId: bob, minor: 400 },
-    ])
-  })
-
-  it('renormalizes a default split for the people who were there', () => {
-    const weights = { [anna]: 60, [bob]: 40, [charlie]: 0 }
-    expect(sharesFromDefault(1000, [anna, bob], weights)).toEqual([
-      { participantId: anna, minor: 600 },
-      { participantId: bob, minor: 400 },
-    ])
-    expect(sharesFromDefault(1000, [anna, charlie], weights)).toEqual([
-      { participantId: anna, minor: 1000 },
-      { participantId: charlie, minor: 0 },
-    ])
-    expect(sharesFromDefault(1000, ['sam', 'lee'], {})).toEqual([
-      { participantId: 'sam', minor: 500 },
-      { participantId: 'lee', minor: 500 },
-    ])
   })
 
   it('does not backfill a recurrence and clamps month ends', () => {

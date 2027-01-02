@@ -13,6 +13,7 @@ import { createFxService } from './fx.ts'
 import { cleanNextPath, CodeError, normalizeEmail, Repo } from './repo.ts'
 
 const COOKIE = 'divvy_session'
+const SESSION_COOKIE = { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 60 * 60 * 24 * 30 } as const
 
 class RateLimitError extends LedgerError {
   constructor(readonly max: number, readonly retryAfter: number) {
@@ -345,14 +346,9 @@ export function createApp(sql: Sql, options?: {
     return getCookie(c as never, COOKIE) ?? null
   }
   const actor = async (c: Parameters<typeof tokenOf>[0] & { json: Function }) => {
-    try {
-      const found = await repo.actorFromToken(tokenOf(c))
-      if (!found) throw new LedgerError('UNAUTHENTICATED', 'Sign in')
-      return found
-    } catch (error) {
-      if (error instanceof LedgerError) throw error
-      throw error
-    }
+    const found = await repo.actorFromToken(tokenOf(c))
+    if (!found) throw new LedgerError('UNAUTHENTICATED', 'Sign in')
+    return found
   }
 
   const web = createWebDist(options?.webDist !== undefined ? options.webDist : process.env.WEB_DIST)
@@ -425,7 +421,7 @@ export function createApp(sql: Sql, options?: {
     if (typeof token !== 'string' || !token) throw new LedgerError('BAD_TOKEN', 'That sign-in link is no longer valid')
     if (devIssued.has(token) && fromBrowser(c)) throw new LedgerError('BAD_TOKEN', 'That sign-in link is no longer valid')
     const result = await repo.verifyMagicLink(token)
-    setCookie(c, COOKIE, result.token, { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 60 * 60 * 24 * 30 })
+    setCookie(c, COOKIE, result.token, SESSION_COOKIE)
     return c.json(result)
   })
 
@@ -436,7 +432,7 @@ export function createApp(sql: Sql, options?: {
     if (typeof code !== 'string' || !/^\d{6}$/.test(code)) throw new LedgerError('BAD_REQUEST', 'Enter the 6-digit code')
     throttle(c, email, clientIp(c), 'code', await repo.currentCodeRequest(email))
     const result = await repo.verifyCode(email, code)
-    setCookie(c, COOKIE, result.token, { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 60 * 60 * 24 * 30 })
+    setCookie(c, COOKIE, result.token, SESSION_COOKIE)
     return c.json(result)
   })
 
@@ -529,7 +525,7 @@ export function createApp(sql: Sql, options?: {
       throw error
     }
     const result = await repo.signInWithIdentity({ ...identity, mayLink }, next)
-    setCookie(c, COOKIE, result.token, { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 60 * 60 * 24 * 30 })
+    setCookie(c, COOKIE, result.token, SESSION_COOKIE)
     return c.json(result)
   })
   providerSignIn('google', 'idToken')
@@ -757,7 +753,7 @@ export function createApp(sql: Sql, options?: {
   app.post('/api/dev/seed', async (c) => {
     if (!devRoutes) return c.json({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404)
     const result = await repo.seed()
-    setCookie(c, COOKIE, result.token, { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 60 * 60 * 24 * 30 })
+    setCookie(c, COOKIE, result.token, SESSION_COOKIE)
     return c.json(result)
   })
   app.get('/api/dev/outbox', async (c) => {

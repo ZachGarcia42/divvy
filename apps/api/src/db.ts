@@ -22,11 +22,9 @@ async function seedCategories(sql: Sql) {
   }
 }
 
-export async function createMemorySql(): Promise<Sql> {
-  const { PGlite } = await import('@electric-sql/pglite')
-  const db = new PGlite()
-  await db.exec(schema)
-  const sql = wrapPglite(db)
+/** Brings a database up to date: schema, built-in categories, then the idempotent backfills. */
+async function prepare(sql: Sql): Promise<Sql> {
+  await sql.exec(schema)
   await seedCategories(sql)
   await migrateSplitStorage(sql)
   await migrateCurrencies(sql)
@@ -35,31 +33,21 @@ export async function createMemorySql(): Promise<Sql> {
   return sql
 }
 
+export async function createMemorySql(): Promise<Sql> {
+  const { PGlite } = await import('@electric-sql/pglite')
+  return prepare(wrapPglite(new PGlite()))
+}
+
 export async function createSql(): Promise<Sql> {
   if (process.env.DATABASE_URL) {
     const postgres = (await import('postgres')).default
     const client = postgres(process.env.DATABASE_URL, { max: 10 })
-    const sql = wrapPostgres(client as unknown as Parameters<typeof wrapPostgres>[0])
-    await sql.exec(schema)
-    await seedCategories(sql)
-    await migrateSplitStorage(sql)
-    await migrateCurrencies(sql)
-    await migrateSettlementActivityIds(sql)
-  await migrateNotificationActors(sql)
-    return sql
+    return prepare(wrapPostgres(client as unknown as Parameters<typeof wrapPostgres>[0]))
   }
   const { PGlite } = await import('@electric-sql/pglite')
   const dataDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../../data/pglite')
   mkdirSync(dataDir, { recursive: true })
-  const db = new PGlite(dataDir)
-  await db.exec(schema)
-  const sql = wrapPglite(db)
-  await seedCategories(sql)
-  await migrateSplitStorage(sql)
-  await migrateCurrencies(sql)
-  await migrateSettlementActivityIds(sql)
-  await migrateNotificationActors(sql)
-  return sql
+  return prepare(wrapPglite(new PGlite(dataDir)))
 }
 
 type Queryable = {

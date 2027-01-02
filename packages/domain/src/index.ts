@@ -45,7 +45,7 @@ export {
   type PayHandles, type PayLink, type PayOpening, type PayProvider,
 } from './pay.ts'
 export { SIMPLIFY_COPY, SIMPLIFY_EXAMPLE, savingsText, simplifySavings } from './simplify.ts'
-export { defaultSplitSpec, sharesFromDefault, startingSplit } from './defaults.ts'
+export { startingSplit } from './defaults.ts'
 export { nextOccurrence, occurrenceOn, type Frequency } from './recurrence.ts'
 export { categoryTotals, chartEntries, monthlyTotals, personalChartShares, type ChartExpense } from './charts.ts'
 export { DEFAULT_CATEGORY_ID, FIXED_CATEGORIES } from './categories.ts'
@@ -77,5 +77,5 @@ export {
   type FeedTone,
   type RawActivity,
 } from './feed.ts'
-export { FX_CURRENCIES, currencyName, searchCurrencies } from './currencies.ts'
+export { FX_CURRENCIES, searchCurrencies } from './currencies.ts'
 export { deletionBalanceWarning, deletionSoloNotice, deletedMemberLabels, deletionTimestampMs, type DeletionBalance } from './deletion.ts'

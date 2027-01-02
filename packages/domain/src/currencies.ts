@@ -35,10 +35,6 @@ export const FX_CURRENCIES: readonly { code: string; name: string }[] = [
   { code: 'ZAR', name: 'South African rand' },
 ]
 
-export function currencyName(code: string): string {
-  return FX_CURRENCIES.find((row) => row.code === code.toUpperCase())?.name ?? code.toUpperCase()
-}
-
 /** Case-insensitive match on code or name, for the picker's search box. An empty query lists everything. */
 export function searchCurrencies(query: string): { code: string; name: string }[] {
   const q = query.trim().toLowerCase()
