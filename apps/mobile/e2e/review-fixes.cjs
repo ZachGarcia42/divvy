@@ -27,7 +27,7 @@ const check = (name, ok, extra = '') => { console.log(ok ? 'PASS' : 'FAIL', name
   // ── Settle up: starts on a transfer with you, and the browser Back closes it ──
   await id('settle-up').click(); await id('settle-card').waitFor()
   const card = (await id('settle-card').innerText()).replace(/\s+/g, ' ')
-  check('Settle up opens on a transfer that involves you', /(^| )You pay \S|\S paid You( |$)/.test(card), card)
+  check('Settle up opens on a transfer that involves you', /(^| )You pay \S|\S pays you( |$)/.test(card), card)
   await p.goBack(); await p.waitForTimeout(300)
   check('browser Back from Settle up returns to the group, still on the site', p.url() === startUrl && await id('add-expense').isVisible() && (await id('settle-card').count()) === 0, p.url())
 

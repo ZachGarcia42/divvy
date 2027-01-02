@@ -7,6 +7,13 @@ import { appleWebConfig, appleWebError, appleWebName, nonceFromBytes, providerBo
 import { sha256Hex, SIGN_IN_WIDTH } from './flows/web'
 
 const GIS_SRC = 'https://accounts.google.com/gsi/client'
+const signInDoc = (globalThis as unknown as { document?: { getElementById(id: string): unknown; createElement(tag: string): { id: string; textContent: string }; head: { appendChild(node: unknown): void } } }).document
+if (signInDoc && !signInDoc.getElementById('divvy-signin-buttons')) {
+  const style = signInDoc.createElement('style')
+  style.id = 'divvy-signin-buttons'
+  style.textContent = `[data-testid="sign-in-google"], [data-testid="sign-in-google"] iframe, [data-testid="sign-in-google"] div { min-height: 52px !important; height: 52px !important; }`
+  signInDoc.head.appendChild(style)
+}
 const APPLE_SRC = 'https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js'
 // Literal reads: Expo only inlines EXPO_PUBLIC_* when accessed by name.
 const WEB_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID?.trim() || ''
@@ -173,6 +180,6 @@ const styles = StyleSheet.create({
   apple: { minHeight: 52, height: 52, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', flexDirection: 'row', gap: 8, borderRadius: 16, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
   appleText: { fontSize: 16, fontWeight: '700', color: '#090D10' },
   disabled: { opacity: 0.5 },
-  google: { minHeight: 52, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', alignItems: 'center' },
+  google: { minHeight: 52, height: 52, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', alignItems: 'center', justifyContent: 'center' },
   busy: { fontSize: 14, color: '#9AB3B0' },
 })

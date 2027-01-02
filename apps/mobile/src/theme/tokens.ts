@@ -31,6 +31,10 @@ export type Tokens = {
   onDanger: string
   heroInk: string
   heroMuted: string
+  heroOwe: string
+  heroOwed: string
+  heroOweBg: string
+  heroOwedBg: string
   placeholder: string
   focus: string
   avatar: readonly (readonly [string, string])[]
@@ -65,6 +69,10 @@ export const DARK: Tokens = {
   onDanger: '#1B070B',
   heroInk: '#F0F7F6',
   heroMuted: '#9AB3B0',
+  heroOwe: '#FB7185',
+  heroOwed: '#34D399',
+  heroOweBg: 'rgba(251, 113, 133, 0.10)',
+  heroOwedBg: 'rgba(52, 211, 153, 0.10)',
   placeholder: 'rgba(240, 247, 246, 0.38)',
   focus: '#2DD4BF',
   avatar: [
@@ -105,6 +113,10 @@ export const LIGHT: Tokens = {
   onDanger: '#FFFFFF',
   heroInk: '#F0F7F6',
   heroMuted: '#C5D9D6',
+  heroOwe: '#FB7185',
+  heroOwed: '#34D399',
+  heroOweBg: 'rgba(251, 113, 133, 0.10)',
+  heroOwedBg: 'rgba(52, 211, 153, 0.10)',
   placeholder: 'rgba(11, 22, 20, 0.42)',
   focus: '#0F766E',
   avatar: [
@@ -151,6 +163,10 @@ export function uiFrom(tokens: Tokens) {
     hero: tokens.bgHeroTeal,
     heroInk: tokens.heroInk,
     heroMuted: tokens.heroMuted,
+    heroOwe: tokens.heroOwe,
+    heroOwed: tokens.heroOwed,
+    heroOweBg: tokens.heroOweBg,
+    heroOwedBg: tokens.heroOwedBg,
     cta: tokens.name === 'light' ? '#2DD4BF' : tokens.tealGlow,
     placeholder: tokens.placeholder,
     dock: tokens.dock,

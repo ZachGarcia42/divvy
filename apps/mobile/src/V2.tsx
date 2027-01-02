@@ -46,7 +46,8 @@ if (web && doc && !doc.getElementById('divvy-focus-ring')) {
   style.id = 'divvy-focus-ring'
   style.textContent = `a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [role="button"]:focus-visible, [role="tab"]:focus-visible, [role="checkbox"]:focus-visible, [role="link"]:focus-visible, [tabindex]:not([tabindex="-1"]):focus-visible { outline: 3px solid #2DD4BF !important; outline-offset: -3px !important; }` +
     /* Groups rows: match the row's corner radius and sit 2px outside so the ring does not touch "Settled up". */
-    `[data-testid^="group-"]:focus-visible { outline: 3px solid #2DD4BF !important; outline-offset: 2px !important; border-radius: 12px !important; }`
+    `[data-testid^="group-"]:focus-visible { outline: 3px solid #2DD4BF !important; outline-offset: 2px !important; border-radius: 12px !important; }` +
+    `[data-testid="expense-amount"]:focus, [data-testid="expense-amount"]:focus-visible { outline: none !important; box-shadow: none !important; }`
   doc.head.appendChild(style)
 }
 const noOutline = (web ? { outlineStyle: 'none' } : {}) as object
@@ -86,9 +87,9 @@ function IconShape({ glyph }: { glyph: string }) {
   )
 }
 
-function IconButton({ label, glyph, onPress, testID }: { label: string; glyph: string; onPress: () => void; testID?: string }) {
+function IconButton({ label, glyph, onPress, testID, compact }: { label: string; glyph: string; onPress: () => void; testID?: string; compact?: boolean }) {
   return (
-    <Pressable style={k.ib} onPress={onPress} hitSlop={4} accessibilityRole="button" accessibilityLabel={label} testID={testID}>
+    <Pressable style={[k.ib, compact && k.ibCompact]} onPress={onPress} hitSlop={compact ? { top: 0, bottom: 0, left: 2, right: 2 } : 4} accessibilityRole="button" accessibilityLabel={label} testID={testID}>
       <IconShape glyph={glyph} />
     </Pressable>
   )
@@ -139,19 +140,19 @@ export function GroupsHome({ home, onOpen, onCreate, onPaste, onJoinLink }: {
         {overall.net === 0
           ? <Text style={k.heroV} testID="overall-net">$0.00</Text>
           : <CountMoney minor={overall.net} signed style={k.heroV} testID="overall-net" />}
-        <View style={[k.pill, { backgroundColor: tone === 'owe' ? T.oweBg : T.owedBg }]}>
-          <Text style={[k.pillText, { color: tone === 'owe' ? T.red : tone === 'owed' ? T.ok : T.heroInk }]}>
+        <View style={[k.pill, { backgroundColor: tone === 'owe' ? T.heroOweBg : T.heroOwedBg }]}>
+          <Text style={[k.pillText, { color: tone === 'owe' ? T.heroOwe : tone === 'owed' ? T.heroOwed : T.heroInk }]}>
             {tone === 'owe' ? '↓ You owe net' : tone === 'owed' ? '↑ Owed to you net' : '✓ All settled'}
           </Text>
         </View>
         <View style={k.heroSplit}>
           <View style={k.heroCol}>
             <Text style={k.heroNote}>You owe</Text>
-            <Text style={[k.amt, k.neg]}>{formatMoney(overall.owe, 'USD')}</Text>
+            <Text style={[k.amt, { color: T.heroOwe }]}>{formatMoney(overall.owe, 'USD')}</Text>
           </View>
           <View style={k.heroCol}>
             <Text style={k.heroNote}>Owed to you</Text>
-            <Text style={[k.amt, k.pos]}>{formatMoney(overall.owed, 'USD')}</Text>
+            <Text style={[k.amt, { color: T.heroOwed }]}>{formatMoney(overall.owed, 'USD')}</Text>
           </View>
         </View>
         {overall.leftOut > 0 && <Text style={k.heroNote}>USD groups only. {overall.leftOut} in other currencies not counted.</Text>}
@@ -691,16 +692,16 @@ export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, o
   const flowMembers = detail.members.filter((m) => !m.removed).map((m) => ({ id: m.id, name: memberName(detail, m.id) }))
   return (
     <>
-      <View style={k.top}>
-        <IconButton label="Back to Groups" glyph="‹" onPress={onBack} testID="back-to-groups" />
+      <View style={k.groupTop}>
+        <IconButton compact label="Back to Groups" glyph="‹" onPress={onBack} testID="back-to-groups" />
         <Pressable style={k.titleChip} onPress={onSwitcher} accessibilityRole="button" accessibilityLabel={`${title}. Switch group`} testID="group-title-chip">
           <Text style={k.groupEmojiSm} accessible={false}>{emoji}</Text>
           <Text style={k.titleChipText} numberOfLines={1}>{title}</Text>
           <Text style={k.caret} accessible={false}>▾</Text>
         </Pressable>
-        {onActivity && <IconButton label="Activity in this group" glyph="◷" onPress={onActivity} testID="group-activity" />}
-        <IconButton label="Share group link" glyph="⇪" onPress={onShare} testID="share-group-link" />
-        <Pressable style={[k.ib, { backgroundColor: T.cta, borderColor: T.cta }]} onPress={onAdd} accessibilityRole="button" accessibilityLabel="Add expense" testID="add-expense">
+        {onActivity && <IconButton compact label="Activity in this group" glyph="◷" onPress={onActivity} testID="group-activity" />}
+        <IconButton compact label="Share group link" glyph="⇪" onPress={onShare} testID="share-group-link" />
+        <Pressable style={[k.ib, k.ibCompact, { backgroundColor: T.cta, borderColor: T.cta }]} hitSlop={{ top: 0, bottom: 0, left: 2, right: 2 }} onPress={onAdd} accessibilityRole="button" accessibilityLabel="Add expense" testID="add-expense">
           <Text style={{ color: T.onTeal, fontSize: 24, fontWeight: '800', lineHeight: 26 }}>+</Text>
         </Pressable>
       </View>
@@ -711,7 +712,7 @@ export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, o
             <Text style={k.heroK}>{youNet < 0 ? 'You owe in this group' : youNet > 0 ? 'Owed to you here' : 'Your balance'}</Text>
             {youNet === 0
               ? <Text style={k.heroV} testID="group-balance">Settled up</Text>
-              : <CountMoney minor={Math.abs(youNet)} currency={detail.currency} style={[k.heroV, { color: youNet < 0 ? T.red : T.ok }]} testID="group-balance" />}
+              : <CountMoney minor={Math.abs(youNet)} currency={detail.currency} style={[k.heroV, { color: youNet < 0 ? T.heroOwe : T.heroOwed }]} testID="group-balance" />}
             <Text style={k.heroS}>
               {youNet === 0 ? `Group spend ${formatMoney(spend, detail.currency)}` : `${youNet > 0 ? 'You are owed' : 'You owe'} · Group spend ${formatMoney(spend, detail.currency)}`}
             </Text>
@@ -724,18 +725,20 @@ export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, o
         </View>
       </View>
       <View style={{ marginTop: 14 }}>
-        <DebtFlow members={flowMembers} edges={payments} youId={detail.yourParticipantId} currency={detail.currency} onSelect={() => onSettle()} />
-      </View>
-      <Eyebrow>Who pays whom</Eyebrow>
-      <View style={k.card}>
-        {payments.length === 0 && <Text style={k.m}>{detail.expenses.length === 0 ? 'Nothing to settle yet.' : 'Everyone is settled up.'}</Text>}
-        {payments.map((p, i) => (
-          <Pressable key={`${p.fromId}-${p.toId}`} style={[k.row, i > 0 && k.rowLine, { paddingVertical: 8, minHeight: 44 }]} onPress={onSettle} accessibilityRole="button" accessibilityLabel={`${memberName(detail, p.fromId)} pays ${memberName(detail, p.toId)} ${formatMoney(p.minor, detail.currency)}`}>
-            <Avatar name={memberName(detail, p.fromId)} index={i} size={30} />
-            <Text style={[k.grow, k.payText]} numberOfLines={1}>{memberName(detail, p.fromId)} <Text style={k.arrow}>→</Text> {memberName(detail, p.toId)}</Text>
-            <Text style={k.amt}>{formatMoney(p.minor, detail.currency)}</Text>
-          </Pressable>
-        ))}
+        <DebtFlow members={flowMembers} edges={payments} youId={detail.yourParticipantId} currency={detail.currency} onSelect={() => onSettle()}>
+          {payments.length > 0 && (
+            <View style={{ marginTop: 8 }} testID="debt-rows">
+              {payments.map((p, i) => (
+                <Pressable key={`${p.fromId}-${p.toId}`} style={[k.row, i > 0 && k.rowLine, { paddingVertical: 8, minHeight: 44 }]} onPress={onSettle} accessibilityRole="button" accessibilityLabel={`${memberName(detail, p.fromId)} pays ${memberName(detail, p.toId)} ${formatMoney(p.minor, detail.currency)}`}>
+                  <Avatar name={memberName(detail, p.fromId)} index={i} size={30} />
+                  <Text style={[k.grow, k.payText]} numberOfLines={1}>{memberName(detail, p.fromId)} <Text style={k.arrow}>→</Text> {memberName(detail, p.toId)}</Text>
+                  <Text style={k.amt}>{formatMoney(p.minor, detail.currency)}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+        </DebtFlow>
+        {payments.length === 0 && detail.expenses.length > 0 && <Text style={[k.m, { marginTop: 8, marginHorizontal: 4 }]}>Everyone is settled up.</Text>}
       </View>
       <SimplifyCard detail={detail} onToggle={onToggleSimplify} busy={simplifyBusy} />
       {detail.expenses.length === 0 && (
@@ -827,6 +830,7 @@ export function AddSheet({ members, youId, currency, groupName, initial, fetchRa
   const foreign = expCurrency !== currency
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [focused, setFocused] = useState<string | null>(null)
+  const [amountFocused, setAmountFocused] = useState(false)
   const [lastEdited, setLastEdited] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -928,7 +932,7 @@ export function AddSheet({ members, youId, currency, groupName, initial, fetchRa
             <View style={k.bigRow}>
               <Pressable style={[k.ccyPill, foreign && k.dpRing]} onPress={() => setPickCurrency((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: pickCurrency }} accessibilityLabel={`Currency, ${expCurrency}`} testID="currency-chip"><Text style={k.ccyPillText}>{expCurrency} <Text style={k.ccyCaret}>▾</Text></Text></Pressable>
               <Text style={k.bigC}>{symbolOf(expCurrency)}</Text>
-              <TextInput testID="expense-amount" autoFocus value={amountText} onChangeText={(text) => { setError(null); setAmount(text) }} placeholder={amountPlaceholder(expCurrency)} placeholderTextColor={T.placeholder} keyboardType="decimal-pad" inputMode="decimal" style={[k.big, noOutline, { width: amountWidth(amountText, amountPlaceholder(expCurrency), 54) }]} accessibilityLabel={`Amount in ${expCurrency}`} />
+              <TextInput testID="expense-amount" autoFocus value={amountText} onChangeText={(text) => { setError(null); setAmount(text) }} onFocus={() => setAmountFocused(true)} onBlur={() => setAmountFocused(false)} placeholder={amountPlaceholder(expCurrency)} placeholderTextColor={T.placeholder} keyboardType="decimal-pad" inputMode="decimal" style={[k.big, noOutline, { width: amountWidth(amountText, amountPlaceholder(expCurrency), 54) }, amountFocused && k.bigFocus]} accessibilityLabel={`Amount in ${expCurrency}`} />
             </View>
             <TextInput testID="expense-description" value={description} onChangeText={setDescription} maxLength={80} placeholder="What was it for?" placeholderTextColor={T.placeholder} style={[k.desc, noOutline]} accessibilityLabel="Description" />
             <View style={k.pick}>
@@ -1295,7 +1299,7 @@ export function SettleScreen({ detail, busyKey, youPay, onBack, onRecord, onUndo
   const canPay = !!onPayLink && youArePayer && !amountError && minor > 0
   const payRows = canPay && current ? payRowsFor(payee?.pay, minor, detail.currency, detail.group.name) : null
   const nudge = !!onAddPayNames && youGetPaid && !(youPay && Object.keys(youPay).length > 0)
-  const label = (s: Settlement) => `${s.fromId === detail.yourParticipantId ? 'You' : s.fromName} paid ${s.toId === detail.yourParticipantId ? 'You' : s.toName}`
+  const label = (s: Settlement) => `${s.fromId === detail.yourParticipantId ? 'You' : s.fromName} paid ${s.toId === detail.yourParticipantId ? 'you' : s.toName}`
   return (
     <>
       <View style={k.top}>
@@ -1310,7 +1314,7 @@ export function SettleScreen({ detail, busyKey, youPay, onBack, onRecord, onUndo
             <Text style={k.pairArrow} accessible={false}>→</Text>
             <Avatar name={name(current.toId)} index={1} size={46} />
           </View>
-          <Text style={k.t}>{name(current.fromId)} {current.fromId === detail.yourParticipantId ? 'pay' : 'paid'} {name(current.toId)}</Text>
+          <Text style={k.t}>{current.fromId === detail.yourParticipantId ? 'You pay' : `${name(current.fromId)} pays`} {current.toId === detail.yourParticipantId ? 'you' : name(current.toId)}</Text>
           <View style={k.settleAmtRow}>
             <Text style={k.settleC}>{symbolOf(detail.currency)}</Text>
             <SelectInput testID="settle-amount" value={heroText} onChangeText={setAmountText} onFocus={() => setHeroFocused(true)} onBlur={() => setHeroFocused(false)} keyboardType="decimal-pad" inputMode="decimal" style={[k.settleAmt, noOutline, { width: heroWidth }]} accessibilityLabel="Amount to record" />
@@ -1326,7 +1330,6 @@ export function SettleScreen({ detail, busyKey, youPay, onBack, onRecord, onUndo
           <PayRowsSection payeeName={name(current.toId)} pay={payRows} onOpen={(row) => onPayLink?.(row, { ...current, minor })} />
         </>
       )}
-      <SimplifyCard detail={detail} />
       {nudge && <PayNudge onAdd={() => onAddPayNames?.()} />}
       <View style={k.notice} testID="no-money-notice"><Text style={k.noticeText}>{
         payRows && !payRows.nothing ? 'Divvy doesn’t move money. These buttons open the other app; you pay there, then come back and record it.'
@@ -1353,6 +1356,7 @@ export function SettleScreen({ detail, busyKey, youPay, onBack, onRecord, onUndo
           <Text style={[k.btnText, payRows && !(busy || !!amountError || minor <= 0) && { color: T.teal }]}>{busyKey === keyOf(current) ? 'Recording…' : `${payRows ? 'I paid another way · ' : ''}Record ${formatMoney(minor, detail.currency)}`}</Text>
         </Pressable>
       )}
+      <SimplifyCard detail={detail} startCollapsed />
       {detail.settlements.length > 0 && (
         <>
           <Eyebrow>Recorded payments</Eyebrow>
@@ -1406,12 +1410,14 @@ export function PasteCard({ show, value, onChange, onOpen, onToggle }: { show: b
 function makeK(T: Ui) { return StyleSheet.create({
   flex1: { flex: 1 },
   grow: { flex: 1, minWidth: 0 },
-  top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 8, paddingBottom: 8 },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 8, paddingBottom: 8 },
+  groupTop: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 8, paddingBottom: 8, marginHorizontal: -8 },
   topTitle: { fontSize: 17, fontWeight: '900', color: T.ink },
   h1: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5, color: T.ink },
   brandMark: { fontSize: 12, color: T.teal, fontWeight: '700', letterSpacing: 1.2, textTransform: 'uppercase' },
   h1c: { fontSize: 28, fontWeight: '900', letterSpacing: -0.8, color: T.ink, textAlign: 'center' },
-  ib: { width: 44, height: 44, borderRadius: 14, backgroundColor: T.card, borderWidth: 1, borderColor: T.line, alignItems: 'center', justifyContent: 'center' },
+  ib: { width: 44, height: 44, flexShrink: 0, borderRadius: 14, backgroundColor: T.card, borderWidth: 1, borderColor: T.line, alignItems: 'center', justifyContent: 'center' },
+  ibCompact: { width: 40, height: 44, borderRadius: 13 },
   ibText: { fontSize: 20, lineHeight: 24, fontWeight: '800', color: T.ink, textAlign: 'center', textAlignVertical: 'center', includeFontPadding: false },
   card: { backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 14 },
   hero: { backgroundColor: T.hero, borderRadius: 24, paddingVertical: 20, paddingHorizontal: 20, borderWidth: 1, borderColor: T.glow },
@@ -1474,8 +1480,8 @@ function makeK(T: Ui) { return StyleSheet.create({
   error: { color: T.red, fontWeight: '600' },
   check: { width: 20, color: T.teal, fontWeight: '900', fontSize: 16 },
   edit: { fontSize: 18, color: T.muted },
-  titleChip: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14 },
-  titleChipText: { fontWeight: '900', fontSize: 15, color: T.ink, flexShrink: 1 },
+  titleChip: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 8 },
+  titleChipText: { fontWeight: '900', fontSize: 15, color: T.ink, flexShrink: 1, flexGrow: 1 },
   caret: { color: T.muted, fontSize: 12 },
   payText: { fontWeight: '800', fontSize: 15, color: T.ink },
   arrow: { color: T.hint },
@@ -1539,7 +1545,8 @@ function makeK(T: Ui) { return StyleSheet.create({
   ccyPillText: { color: T.teal, fontSize: 15, fontWeight: '800' },
   ccyCaret: { color: T.teal, fontSize: 12 },
   bigC: { color: T.muted, fontSize: 34, fontWeight: '800', marginRight: 3 },
-  big: { color: T.ink, fontSize: 38, fontWeight: '800', letterSpacing: -1.2, flexShrink: 1, minWidth: 0, textAlign: 'left', padding: 0 },
+  big: { color: T.ink, fontSize: 38, fontWeight: '800', letterSpacing: -1.2, flexShrink: 1, minWidth: 0, textAlign: 'center', padding: 0, borderBottomWidth: 2, borderBottomColor: 'transparent' },
+  bigFocus: { borderBottomColor: T.teal },
   desc: { marginHorizontal: 18, marginTop: 6, textAlign: 'center', fontSize: 16, fontWeight: '700', color: T.ink, borderBottomWidth: 1, borderBottomColor: T.line, paddingTop: 8, paddingBottom: 12 },
   cpBox: { backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 14, padding: 8, gap: 4 },
   cpBoxDark: { backgroundColor: '#ffffff10', borderColor: '#ffffff22' },

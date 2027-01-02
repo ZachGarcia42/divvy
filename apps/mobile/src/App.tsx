@@ -505,13 +505,13 @@ function SignIn({ onToken, pendingInvite, onDismissInvite, linkFailure, onClearL
         <Text style={[styles.brand, { color: T.ink }]}>Divvy</Text>
         {pendingInvite ? (
           <View style={styles.inviteNote} testID="pending-invite">
-            <Text style={styles.copy}>🔗  <Text style={styles.strong}>You opened a group link.</Text> Sign in and we’ll take you right to it.</Text>
+            <Text style={[styles.copy, { color: T.muted }]}>🔗  <Text style={styles.strong}>You opened a group link.</Text> Sign in and we’ll take you right to it.</Text>
             <Pressable testID="pending-invite-dismiss" onPress={onDismissInvite} accessibilityRole="button" accessibilityLabel="Dismiss the group invite" accessibilityState={{ disabled: false }}>
               <Text style={styles.signOut}>Dismiss</Text>
             </Pressable>
           </View>
         ) : (
-          <Text style={[styles.copy, styles.centerText]}>{!loadedProviders ? ' ' : providers.email ? 'Split trips and bills with friends. We’ll email you a link to sign in.' : 'Split trips and bills with friends.'}</Text>
+          <Text style={[styles.copy, styles.centerText, { color: T.muted }]}>{!loadedProviders ? ' ' : providers.email ? 'Split trips and bills with friends. We’ll email you a link to sign in.' : 'Split trips and bills with friends.'}</Text>
         )}
         {!loadedProviders && <View style={styles.providersPlaceholder} testID="sign-in-loading" accessibilityLabel="Loading sign-in options" />}
         {loadedProviders && <SocialSignIn
@@ -1602,7 +1602,7 @@ function Ledger({
       <GroupView detail={detail} today={today}
         banner={welcome && welcome.groupId === detail.group.id ? (
           <View style={[styles.inviteNote, { marginTop: 8 }]} testID="joined-banner" accessibilityLiveRegion="polite">
-            <Text style={styles.copy}>🎉  <Text style={styles.strong}>{welcome.text}</Text>. Add an expense below or share the group link.</Text>
+            <Text style={[styles.copy, { color: T.muted }]}>🎉  <Text style={styles.strong}>{welcome.text}</Text>. Add an expense below or share the group link.</Text>
             <Pressable onPress={() => setWelcome(null)} accessibilityRole="button" accessibilityLabel="Dismiss"><Text style={styles.signOut}>Dismiss</Text></Pressable>
           </View>
         ) : undefined}
@@ -1679,7 +1679,7 @@ const styles = StyleSheet.create({
   brandMark: { width: 76, height: 76, borderRadius: 24, alignSelf: 'center', backgroundColor: '#2DD4BF', alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
   brandMarkText: { color: '#041A18', fontSize: 34, fontWeight: '900' },
   brand: { fontSize: 34, fontWeight: '900', color: '#F0F7F6', marginBottom: 8, textAlign: 'center', letterSpacing: -0.8 },
-  copy: { color: '#9AB3B0', fontSize: 15, marginBottom: 8, textAlign: 'center', lineHeight: 22 },
+  copy: { fontSize: 15, marginBottom: 8, textAlign: 'center', lineHeight: 22 },
   strip: { gap: 8, paddingVertical: 2 },
   pill: { borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14, backgroundColor: 'white', borderWidth: 1, borderColor: '#e4e8e2' },
   pillOn: { backgroundColor: '#0f766e', borderColor: '#0f766e' },

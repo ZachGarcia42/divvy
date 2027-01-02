@@ -1,6 +1,6 @@
 import { formatMoney } from '@divvy/domain'
-import { Fragment } from 'react'
-import { Pressable, Text, View } from 'react-native'
+import { Fragment, type ReactNode } from 'react'
+import { Platform, Pressable, Text, View } from 'react-native'
 import Svg, { Circle, Defs, LinearGradient, Path, Polygon, Rect, Stop, Text as SvgText } from 'react-native-svg'
 import { useTheme } from '../theme/ThemeProvider'
 
@@ -11,13 +11,18 @@ function initialOf(name: string) {
   return (name.trim().charAt(0) || '?').toUpperCase()
 }
 
+const SVG_FONT = Platform.OS === 'web'
+  ? 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'
+  : 'System'
+
 /** Left-to-right “who pays whom” diagram. Each row is a 44pt tap target that opens Settle up. */
-export function DebtFlow({ members, edges, youId, currency, onSelect }: {
+export function DebtFlow({ members, edges, youId, currency, onSelect, children }: {
   members: FlowMember[]
   edges: FlowEdge[]
   youId: string
   currency: string
   onSelect: (edge: FlowEdge) => void
+  children?: ReactNode
 }) {
   const { tokens: D, ui: T } = useTheme()
   const nameOf = (id: string) => members.find((m) => m.id === id)?.name ?? 'Someone'
@@ -34,8 +39,8 @@ export function DebtFlow({ members, edges, youId, currency, onSelect }: {
   return (
     <View style={{ backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 20, paddingTop: 14, paddingHorizontal: 12, paddingBottom: 10 }} testID="debt-flow">
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 4, paddingBottom: 10 }}>
-        <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.8, color: T.muted, textTransform: 'uppercase' }}>Who pays whom · Simplified</Text>
-        <Text style={{ fontSize: 11, color: T.teal, fontWeight: '600' }}>Tap any flow to settle</Text>
+        <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.8, color: T.muted, textTransform: 'uppercase', fontFamily: SVG_FONT }}>Who pays whom · Simplified</Text>
+        <Text style={{ fontSize: 11, color: T.teal, fontWeight: '600', fontFamily: SVG_FONT }}>Tap any flow to settle</Text>
       </View>
       <View>
         <Svg width="100%" height={svgH} viewBox={`0 0 334 ${svgH}`} accessibilityRole="image" accessibilityLabel="Simplified debt payment flow diagram">
@@ -57,14 +62,14 @@ export function DebtFlow({ members, edges, youId, currency, onSelect }: {
               <Fragment key={`${edge.fromId}-${edge.toId}`}>
                 <Rect x={0} y={y - 22} width={334} height={44} rx={14} fill={youPay ? 'rgba(45, 212, 191, 0.08)' : 'rgba(255,255,255,0.025)'} stroke={youPay ? D.borderGlow : D.borderSubtle} strokeWidth={1} />
                 <Circle cx={24} cy={y} r={14} fill={`${D.tealGlow}28`} stroke={D.tealGlow} strokeWidth={1.3} />
-                <SvgText x={24} y={y + 4} textAnchor="middle" fill={D.inkPrimary} fontSize={11} fontWeight="700">{initialOf(from)}</SvgText>
-                <SvgText x={46} y={y + 4} fill={D.inkPrimary} fontSize={13} fontWeight={youPay ? '700' : '500'}>{from.length > 8 ? `${from.slice(0, 7)}…` : from}</SvgText>
+                <SvgText x={24} y={y + 4} textAnchor="middle" fill={D.inkPrimary} fontSize={11} fontWeight="700" fontFamily={SVG_FONT}>{initialOf(from)}</SvgText>
+                <SvgText x={46} y={y + 4} fill={D.inkPrimary} fontSize={13} fontWeight={youPay ? '700' : '500'} fontFamily={SVG_FONT}>{from.length > 8 ? `${from.slice(0, 7)}…` : from}</SvgText>
                 <Path d={`M 94 ${y} C 122 ${y}, 130 ${y}, 158 ${y}`} fill="none" stroke={stroke} strokeWidth={youPay ? 2.4 : 1.7} strokeDasharray={youPay ? undefined : '4 3'} />
                 <Polygon points={`162,${y} 154,${y - 4} 154,${y + 4}`} fill={youPay ? D.tealGlow : youGet ? D.owedGreen : D.inkSecondary} />
                 <Circle cx={182} cy={y} r={14} fill={`${D.owedGreen}28`} stroke={D.owedGreen} strokeWidth={1.3} />
-                <SvgText x={182} y={y + 4} textAnchor="middle" fill={D.inkPrimary} fontSize={11} fontWeight="700">{initialOf(to)}</SvgText>
-                <SvgText x={204} y={y + 4} fill={D.inkPrimary} fontSize={13} fontWeight={youGet ? '700' : '500'}>{to.length > 8 ? `${to.slice(0, 7)}…` : to}</SvgText>
-                <SvgText x={322} y={y + 5} textAnchor="end" fill={youPay ? D.oweCoral : youGet ? D.owedGreen : D.inkPrimary} fontSize={14} fontWeight="700">{formatMoney(edge.minor, currency)}</SvgText>
+                <SvgText x={182} y={y + 4} textAnchor="middle" fill={D.inkPrimary} fontSize={11} fontWeight="700" fontFamily={SVG_FONT}>{initialOf(to)}</SvgText>
+                <SvgText x={204} y={y + 4} fill={D.inkPrimary} fontSize={13} fontWeight={youGet ? '700' : '500'} fontFamily={SVG_FONT}>{to.length > 8 ? `${to.slice(0, 7)}…` : to}</SvgText>
+                <SvgText x={322} y={y + 5} textAnchor="end" fill={youPay ? D.oweCoral : youGet ? D.owedGreen : D.inkPrimary} fontSize={14} fontWeight="700" fontFamily={SVG_FONT}>{formatMoney(edge.minor, currency)}</SvgText>
               </Fragment>
             )
           })}
@@ -85,6 +90,7 @@ export function DebtFlow({ members, edges, youId, currency, onSelect }: {
           )
         })}
       </View>
+      {children}
     </View>
   )
 }

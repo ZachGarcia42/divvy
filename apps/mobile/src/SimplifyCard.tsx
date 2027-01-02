@@ -25,16 +25,17 @@ function ledgerOf(detail: GroupDetail) {
   }
 }
 
-export function SimplifyCard({ detail, onToggle, busy }: { detail: GroupDetail; onToggle?: () => void; busy?: boolean }) {
+export function SimplifyCard({ detail, onToggle, busy, startCollapsed = false }: { detail: GroupDetail; onToggle?: () => void; busy?: boolean; startCollapsed?: boolean }) {
   useTheme()
   const simplified = detail.group.simplify !== false
   const [open, setOpen] = useState(false)
   const [ready, setReady] = useState(false)
   useEffect(() => {
     let live = true
+    if (startCollapsed) { setOpen(false); setReady(true); return () => { live = false } }
     AsyncStorage.getItem(KEY).then((value) => { if (live) { setOpen(value !== 'seen'); setReady(true) } }).catch(() => { if (live) { setOpen(true); setReady(true) } })
     return () => { live = false }
-  }, [])
+  }, [startCollapsed])
   const savings = simplified ? simplifySavings({ ...ledgerOf(detail), payments: detail.payments, nets: detail.nets }) : null
   const money = formatMoney(SIMPLIFY_EXAMPLE.minor, detail.currency)
   const dismiss = () => { setOpen(false); void AsyncStorage.setItem(KEY, 'seen') }
