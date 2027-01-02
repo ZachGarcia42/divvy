@@ -280,6 +280,11 @@ export function encodeFeedCursor(cursor: FeedCursor): string {
 export function decodeFeedCursor(raw: string | null | undefined): FeedCursor | null {
   if (raw === undefined || raw === null || raw === '') return null
   const match = CURSOR.exec(raw)
-  if (!match || Number.isNaN(Date.parse(match[1]!))) throw new LedgerError('BAD_CURSOR', 'That page marker is not valid. Reload the feed.')
-  return { at: match[1]!, id: match[2]! }
+  const at = match?.[1] ?? ''
+  const ms = Date.parse(at)
+  // Date.parse rolls impossible dates (Feb 30, 24:00) over, and Postgres has no year 0: only a timestamp that survives the round trip is real.
+  if (!match || Number.isNaN(ms) || at.startsWith('0000') || new Date(ms).toISOString().slice(0, 19) !== at.slice(0, 19)) {
+    throw new LedgerError('BAD_CURSOR', 'That page marker is not valid. Reload the feed.')
+  }
+  return { at, id: match[2]! }
 }

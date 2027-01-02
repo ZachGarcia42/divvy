@@ -339,6 +339,19 @@ export function createApp(sql: Sql, options?: {
     }
     await next()
   })
+  // A JSON body has to be an object. Checked when a route reads it, so routes that ignore the body are unaffected and
+  // routes that catch a failed read keep their own error. Defaults and settle-all answer a bad body with their own codes.
+  app.use('/api/*', async (c, next) => {
+    if (c.req.method !== 'GET' && c.req.path !== '/api/settle-all' && !/^\/api\/groups\/[^/]+\/defaults$/.test(c.req.path)) {
+      const read = c.req.json.bind(c.req)
+      c.req.json = async () => {
+        const body = await read()
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new LedgerError('BAD_REQUEST', 'Send a JSON object')
+        return body
+      }
+    }
+    await next()
+  })
   const tokenOf = (c: { req: { header: (name: string) => string | undefined } }) => {
     const header = c.req.header('authorization')
     if (header?.toLowerCase().startsWith('bearer ')) return header.slice(7)
