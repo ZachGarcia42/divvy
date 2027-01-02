@@ -902,6 +902,10 @@ export class Repo {
 
   async renameCategory(actor: Actor, groupId: string, categoryId: string, label: string) {
     await this.requireMember(actor, groupId)
+    // Built-in categories are one shared row for every group.
+    if (await this.one(`select 1 as ok from categories where id = $1 and fixed = true`, [categoryId])) {
+      throw new LedgerError('BAD_CATEGORY', 'Built-in categories cannot be renamed')
+    }
     const category = await this.mustCategory(categoryId, groupId)
     await this.sql.query(`update categories set label = $1 where id = $2`, [cleanName(label), category.id])
   }
@@ -909,7 +913,7 @@ export class Repo {
   async deleteCategory(actor: Actor, groupId: string, categoryId: string) {
     await this.requireMember(actor, groupId)
     const category = await this.mustCategory(categoryId, groupId)
-    if (category.fixed) throw new LedgerError('BAD_CATEGORY', 'Built-in categories can be renamed, not deleted')
+    if (category.fixed) throw new LedgerError('BAD_CATEGORY', 'Built-in categories cannot be deleted')
     const used = await this.one<{ count: string }>(
       `select (select count(*) from expenses where category_id = $1) + (select count(*) from recurrences where category_id = $1) as count`,
       [categoryId],
