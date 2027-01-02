@@ -3089,10 +3089,20 @@ function publicUser(user: { id: string; email: string; display_name: string; hom
   return { id: user.id, email: user.email, displayName: user.display_name, homeCurrency: user.home_currency }
 }
 
+/** Same matches as /^[^\s@]+@[^\s@]+\.[^\s@]+$/, without its quadratic backtracking: one @, no spaces, a dot inside the domain. */
+function looksLikeEmail(value: string) {
+  if (/\s/.test(value)) return false
+  const at = value.indexOf('@')
+  if (at < 1 || value.indexOf('@', at + 1) !== -1) return false
+  const domain = value.slice(at + 1)
+  return domain.slice(1, -1).includes('.')
+}
+
 export function normalizeEmail(email: unknown) {
   if (typeof email !== 'string') throw new LedgerError('BAD_EMAIL', 'Enter a valid email')
   const normalized = email.trim().toLowerCase()
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) throw new LedgerError('BAD_EMAIL', 'Enter a valid email')
+  // This runs before the rate limit on unauthenticated routes, so cap the length (254 is the RFC limit) and match in linear time.
+  if (normalized.length > 254 || !looksLikeEmail(normalized)) throw new LedgerError('BAD_EMAIL', 'Enter a valid email')
   return normalized
 }
 

@@ -7,6 +7,7 @@ import { createPhotoStore, defaultPhotoDir, PHOTO_MAX_BYTES, type PhotoStore } f
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { readFileSync } from 'node:fs'
 import type { Sql } from './db.ts'
+import { AUTH_BODY_MAX, BODY_MAX, bodyMaxFor, createHitWindow } from './limits.ts'
 import { appleMayLink, createVerifier, googleMayLink, hashNonce, parseClientIds, type IdTokenVerifier } from './oauth.ts'
 import { appleRevokeConfigFromEnv, createAppleRevoker, type AppleRevoker } from './apple.ts'
 import { createFxService } from './fx.ts'
@@ -214,7 +215,7 @@ export function createApp(sql: Sql, options?: {
   const limit = options?.rateLimit === undefined ? { max: 5, windowMs: 15 * 60 * 1000 } : options.rateLimit
   const trustProxy = options?.trustProxy ?? process.env.TRUST_PROXY === '1'
   const clock = () => (options?.now ?? (() => new Date()))().getTime()
-  const hits = new Map<string, number[]>()
+  const hits = createHitWindow(limit ? limit.windowMs : 0)
   const clientIp = (c: { req: { header: (name: string) => string | undefined }; env?: unknown }) => {
     const env = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined
     const remote = env?.incoming?.socket?.remoteAddress ?? null
@@ -243,23 +244,18 @@ export function createApp(sql: Sql, options?: {
     const emailKey = `${prefix}email:${(email ?? '').trim().toLowerCase()}${bucket === 'code' ? `:${request ?? 'none'}` : ''}`
     const keys = [...(email === null ? [] : [emailKey]), ...(ip ? [`${prefix}ip:${ip}`] : [])]
     if (!keys.length) return
-    const recent = keys.map((key) => (hits.get(key) ?? []).filter((at) => now - at < limit.windowMs))
-    keys.forEach((key, index) => hits.set(key, recent[index]!))
+    const { ok, recent } = hits.take(keys, max, now)
     // IETF RateLimit headers: the tightest of this request's buckets.
     const oldest = recent.map((list) => list[0]).filter((at): at is number => at !== undefined)
     const resetSeconds = (full: number[][]) => Math.max(1, Math.ceil(Math.max(0, ...full.map((list) => (list[0] ?? now) + limit.windowMs - now)) / 1000))
-    if (recent.some((list) => list.length >= max)) {
+    if (!ok) {
       const reset = resetSeconds(recent.filter((list) => list.length >= max))
       throw new RateLimitError(max, reset)
     }
-    keys.forEach((key, index) => recent[index]!.push(now))
-    const remaining = Math.max(0, max - Math.max(...recent.map((list) => list.length)))
+    const remaining = Math.max(0, max - Math.max(...recent.map((list) => list.length + 1)))
     c.header('RateLimit-Limit', String(max))
     c.header('RateLimit-Remaining', String(remaining))
     c.header('RateLimit-Reset', String(oldest.length ? resetSeconds(recent) : Math.ceil(limit.windowMs / 1000)))
-    if (hits.size > 10_000) {
-      for (const [key, list] of hits) if (!list.some((at) => now - at < limit.windowMs)) hits.delete(key)
-    }
   }
   const fx = createFxService(sql, { now: options?.now, fetch: options?.fxFetch })
   // Tests inject a plain rate function; production uses the cached ECB service. Either way a quote carries the day it was published for.
@@ -320,6 +316,16 @@ export function createApp(sql: Sql, options?: {
     return c.json({ error: { code: 'INTERNAL', message: 'Something went wrong' } }, 500)
   })
 
+  // Refuse oversized bodies before anything buffers or parses them.
+  const tooBig = (c: { json: Function }) => c.json({ error: { code: 'BODY_TOO_LARGE', message: 'That request is too large' } }, 413)
+  const authLimit = bodyLimit({ maxSize: AUTH_BODY_MAX, onError: tooBig as never })
+  const generalLimit = bodyLimit({ maxSize: BODY_MAX, onError: tooBig as never })
+  app.use('/api/*', async (c, next) => {
+    const max = bodyMaxFor(c.req.method, c.req.path)
+    if (max === null) return next()
+    return (max === AUTH_BODY_MAX ? authLimit : generalLimit)(c, next)
+  })
+
   // A NUL byte in an id (the path, or ?groupId=) can never match a group: a plain 404, not a database error.
   app.use('/api/*', async (c, next) => {
     const raw = c.req.url
@@ -333,7 +339,7 @@ export function createApp(sql: Sql, options?: {
     if ([...params.entries()].some(([key, value]) => key.includes('\u0000') || value.includes('\u0000'))) return c.json({ error: { code: 'BAD_INPUT', message: 'The request contains a character that is not allowed' } }, 400)
     // A NUL inside a JSON string (written \u0000) is rejected the same way, for every route that reads a JSON body.
     const type = c.req.header('content-type') ?? ''
-    if (type.includes('json') && c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+    if (type.includes('json') && bodyMaxFor(c.req.method, c.req.path) !== null) {
       const text = await c.req.text().catch(() => '')
       if (text.includes('u0000') && jsonHasNul(text)) return c.json({ error: { code: 'BAD_INPUT', message: 'The request contains a character that is not allowed' } }, 400)
     }
