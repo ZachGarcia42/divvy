@@ -1223,13 +1223,44 @@ export class Repo {
       [actor.participantId],
     )
     const home: ChartExpense[] = []
+    const needsRate = (expense: ChartExpense) => expense.settlementCurrency !== actor.homeCurrency && (expense.overridden || expense.originalCurrency !== actor.homeCurrency)
+    const rateKey = (expense: ChartExpense) => `${expense.settlementCurrency}:${expense.date}`
+    const rates = new Map<string, Promise<string>>()
+    const rateOf = (expense: ChartExpense) => {
+      let rate = rates.get(rateKey(expense))
+      if (!rate) {
+        rate = this.deps.rateFor(expense.settlementCurrency, actor.homeCurrency, expense.date)
+        rate.catch(() => undefined) // awaited below; this only keeps an early failure from going unhandled
+        rates.set(rateKey(expense), rate)
+      }
+      return rate
+    }
+    const involves = (expense: ChartExpense) => [...expense.shares, ...expense.payers].some((row) => row.participantId === actor.participantId && row.minor !== 0)
     for (const membership of memberships) {
       const ledger = await this.loadLedger(membership.group_id)
+      // Look up each distinct rate once, a few at a time, and stop at the first failure that will fail the chart.
+      const wanted = new Map<string, ChartExpense>()
+      for (const expense of ledger.chartExpenses) {
+        if (expense.deleted || expense.date < from || expense.date > to || !needsRate(expense) || rates.has(rateKey(expense))) continue
+        if (!wanted.has(rateKey(expense)) || involves(expense)) wanted.set(rateKey(expense), expense)
+      }
+      const queue = [...wanted.values()]
+      let next = 0
+      await Promise.all(Array.from({ length: Math.min(6, queue.length) }, async () => {
+        while (next < queue.length) {
+          const expense = queue[next++]!
+          await rateOf(expense).catch(() => { if (involves(expense)) next = queue.length })
+        }
+      }))
       for (const expense of ledger.chartExpenses) {
         if (expense.deleted || expense.date < from || expense.date > to) continue
         let rate: string | null = null
-        if (expense.settlementCurrency !== actor.homeCurrency && (expense.overridden || expense.originalCurrency !== actor.homeCurrency)) {
-          rate = await this.deps.rateFor(expense.settlementCurrency, actor.homeCurrency, expense.date)
+        if (needsRate(expense)) {
+          // An expense you have no part in adds nothing, so a missing rate for it must not fail the whole chart.
+          rate = involves(expense) ? await rateOf(expense) : await rateOf(expense).catch((error) => {
+            if (error instanceof LedgerError) return null
+            throw error
+          })
         }
         const money = {
           originalMinor: expense.originalMinor,
