@@ -731,7 +731,7 @@ export function createApp(sql: Sql, options?: {
   app.get('/api/people/:id', async (c) => c.json(await repo.person(await actor(c), c.req.param('id'))))
   app.post('/api/settle-all', async (c) => {
     const body = await c.req.json<{ otherParticipantId: string; lines: { groupId: string; fromId: string; toId: string; minor: number }[] }>()
-    await repo.settleAll(await actor(c), body.otherParticipantId, body.lines)
+    await repo.settleAll(await actor(c), body?.otherParticipantId, body?.lines)
     return c.json({ ok: true })
   })
   app.get('/api/search', async (c) => c.json(await repo.search(await actor(c), c.req.query('q') ?? '')))
