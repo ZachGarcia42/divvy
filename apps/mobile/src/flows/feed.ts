@@ -43,6 +43,24 @@ export function feedArrived(state: FeedState, page: FeedPage, more: boolean): Fe
   return { items, nextCursor: page.nextCursor, loading: false, loadingMore: false, loaded: true, error: null, errorMore: false }
 }
 
+const targetKey = (item: FeedEntry) => (item.target?.id ? `${item.target.type}:${item.target.id}` : null)
+
+/** `fresh` on top of the older rows it does not repeat. Those take whether their expense or payment still counts from `fresh`. */
+function withFresh(fresh: FeedEntry[], older: FeedEntry[]): FeedEntry[] {
+  const seen = new Set(fresh.map((item) => item.id))
+  const live = new Map<string, boolean>()
+  for (const item of fresh) {
+    const key = targetKey(item)
+    if (key && typeof item.target.live === 'boolean' && !live.has(key)) live.set(key, item.target.live)
+  }
+  const kept = older.filter((item) => !seen.has(item.id)).map((item) => {
+    const key = targetKey(item)
+    const now = key ? live.get(key) : undefined
+    return now === undefined || now === item.target.live ? item : { ...item, target: { ...item.target, live: now } }
+  })
+  return [...fresh, ...kept]
+}
+
 /**
  * The newest page came back while older pages are already loaded (returning to the feed, pull to refresh): put the new rows on top
  * and keep what was loaded below, with its cursor. When the new page does not reach back to what was shown (a lot happened in
@@ -52,8 +70,7 @@ export function feedRefreshed(state: FeedState, page: FeedPage): FeedState {
   const shown = new Set(state.items.map((item) => item.id))
   const overlaps = page.items.some((item) => shown.has(item.id))
   if (state.items.length === 0 || page.nextCursor === null || !overlaps) return feedArrived(state, page, false)
-  const fresh = new Set(page.items.map((item) => item.id))
-  const items = [...page.items, ...state.items.filter((item) => !fresh.has(item.id))]
+  const items = withFresh(page.items, state.items)
   return { items, nextCursor: state.nextCursor, loading: false, loadingMore: false, loaded: true, error: null, errorMore: false }
 }
 
@@ -208,6 +225,20 @@ export type FeedSection = {
   failed: boolean
 }
 
+/** An open section's loaded entries, with anything newer that only the section's summary has (its own refresh is pending or failed) on top. */
+function sectionRows(section: SectionData, page: FeedState): FeedEntry[] {
+  const known = new Set(page.items.map((item) => item.id))
+  const overlap = section.items.findIndex((item) => known.has(item.id))
+  if (overlap === 0) return page.items
+  if (overlap === -1) {
+    // No shared entry: either side may be the newer one.
+    const ahead = Date.parse(section.items[0]?.at ?? '') - Date.parse(page.items[0]?.at ?? '')
+    const grew = ahead === 0 && page.nextCursor === null && section.total > page.items.length
+    if (!(ahead > 0) && !grew) return page.items
+  }
+  return withFresh(section.items, page.items)
+}
+
 /**
  * The sections on screen. The server sends one per group with activity, latest first, each with its newest entries and its total, so
  * the order and the counts do not depend on how busy any one group is. An open section shows its group's own feed as far as it has
@@ -219,17 +250,20 @@ export function buildSections(data: SectionData[], pages: Record<string, FeedSta
     const page = pages[id]
     const expanded = !!open[id]
     const loadedAll = expanded && !!page?.loaded && page.items.length >= section.items.length
-    const shown = loadedAll ? page!.items : section.items
+    const shown = loadedAll ? sectionRows(section, page!) : section.items
     // Once a whole group has been read, its own list is the truth even if the count was a moment out of date.
     const exhausted = loadedAll && page!.nextCursor === null
+    const failed = expanded && !!page && page.error !== null
+    const hidden = exhausted ? 0 : Math.max(0, section.total - shown.length)
     return {
       group: section.group,
       total: section.total,
       shown,
-      hidden: exhausted ? 0 : Math.max(0, section.total - shown.length),
+      // The section's "Try again" is its "Show N more" button, which is only drawn while something is hidden.
+      hidden: failed ? Math.max(1, hidden) : hidden,
       expanded,
       loadingMore: expanded && !!page && (page.loadingMore || (page.loading && !page.loaded)),
-      failed: expanded && !!page && page.error !== null,
+      failed,
     }
   })
 }
