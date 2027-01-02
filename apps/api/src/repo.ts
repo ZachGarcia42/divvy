@@ -920,23 +920,10 @@ export class Repo {
     await this.sql.query(`delete from categories where id = $1`, [categoryId])
   }
 
-  async createExpense(actor: Actor, groupId: string, input: ExpenseInput) {
+  /** `occurrence` is set only by the recurrence tick: `claim` runs first in the same transaction and throws to roll everything back. */
+  async createExpense(actor: Actor, groupId: string, input: ExpenseInput, occurrence?: { recurrenceId: string; claim: (sql: Sql) => Promise<void> }) {
     const prepared = await this.prepareExpense(actor, groupId, input, null)
     const id = newId()
-    return this.saveNewExpense(actor, groupId, id, prepared)
-  }
-
-  /**
-   * Stores a prepared expense with its feed and history rows, then tells the group. A recurrence occurrence passes `claim`,
-   * which runs first in the same transaction and throws to roll everything back.
-   */
-  private async saveNewExpense(
-    actor: Actor,
-    groupId: string,
-    id: string,
-    prepared: Awaited<ReturnType<Repo['prepareExpense']>>,
-    occurrence?: { recurrenceId: string; claim: (sql: Sql) => Promise<void> },
-  ) {
     await this.sql.tx(async (sql) => {
       if (occurrence) await occurrence.claim(sql)
       await this.insertExpense(sql, id, groupId, prepared, occurrence?.recurrenceId ?? null)
@@ -2249,7 +2236,7 @@ export class Repo {
     if (!actor?.user_id) return
     const actorUser = await this.actorFor(await this.mustUser(actor.user_id))
     const upcoming = nextOccurrence(start, frequency, nextDate, end)
-    const prepared = await this.prepareExpense(actorUser, group.id, {
+    const input: ExpenseInput = {
       description: String(recurrence.description),
       date: nextDate,
       categoryId: String(recurrence.category_id),
@@ -2257,11 +2244,11 @@ export class Repo {
       originalCurrency: group.settlement_currency,
       payers,
       split: { type: 'exact', amounts: shares },
-    }, null)
+    }
     // Advancing the schedule claims this occurrence: of two overlapping ticks only one matches the row.
     const taken = new Error('This occurrence was already posted')
     try {
-      await this.saveNewExpense(actorUser, group.id, newId(), prepared, {
+      await this.createExpense(actorUser, group.id, input, {
         recurrenceId: String(recurrence.id),
         claim: async (sql) => {
           const claimed = await sql.query(
