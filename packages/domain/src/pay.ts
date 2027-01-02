@@ -40,8 +40,11 @@ export function normalizeZelle(input: string): string | null {
     const email = text.toLowerCase()
     return email.length <= 254 && ZELLE_EMAIL.test(email) ? email : null
   }
+  if (/\p{L}/u.test(text)) return null
   let digits = text.replace(/[^\d+]/g, '')
-  if (digits.startsWith('+')) digits = digits.slice(1)
+  // With a plus the country code has to be there and be 1: "+45 32 12 34 56" is Danish, not a 453 number.
+  if (digits.startsWith('+') && !/^\+1\d{10}$/.test(digits)) return null
+  digits = digits.replace(/^\+/, '')
   if (digits.length === 11 && digits.startsWith('1')) digits = digits.slice(1)
   // NANP: area code and exchange both start 2–9.
   return /^[2-9]\d{2}[2-9]\d{6}$/.test(digits) ? digits : null
@@ -56,14 +59,53 @@ export function zelleDisplay(handle: string): string {
 /** Zero-width and direction marks that come along when a name is copied out of another app. They look like nothing and break the link. */
 const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g
 
-/** People paste whole links or type the @ / $ sign: take the handle out of those. */
-function stripDecor(provider: PayProvider, text: string): string {
+/** Where each app's own links live. Another app's link is left as typed, so it fails the check. */
+const LINK_SITES: Record<PayProvider, RegExp | null> = {
+  venmo: /^(?:(?:https?:\/\/)?(?:www\.|account\.)?venmo\.com\/|venmo:\/\/(?=paycharge[/?#]))(.*)$/i,
+  paypal: /^(?:https?:\/\/)?(?:www\.)?(?:paypal\.me|paypal\.com\/paypalme)\/(.*)$/i,
+  cashapp: /^(?:https?:\/\/)?(?:www\.)?cash\.app\/(.*)$/i,
+  zelle: null,
+}
+/** Venmo pages that name the person in `?recipients=`. */
+const VENMO_PAY_PAGES = new Set(['payment-link', 'pay', 'paycharge'])
+/** The amount that may follow the name in a PayPal.me or Cash App link: 20, 42.50, 42.50USD. */
+const LINK_AMOUNT = /^\d+(?:\.\d+)?(?:[A-Za-z]{3})?$/
+
+/** The one person a Venmo payment page names. Older links put a comma in front of the name. */
+function venmoRecipient(query: string): string | null {
+  const named = query.split('&').filter((pair) => pair.startsWith('recipients='))
+  return named.length === 1 ? decodeURIComponent(named[0]!.slice('recipients='.length)).replace(/^,/, '') : null
+}
+
+/** The handle in the part of a link after the site, or null when that page is not someone's profile. */
+function handleInLink(provider: PayProvider, rest: string): string | null {
+  const [, path = '', query = ''] = rest.split('#')[0]!.match(/^([^?]*)(?:\?(.*))?$/) ?? []
+  const parts = path.replace(/\/+$/, '').split('/').map(decodeURIComponent)
+  if (parts.length > 2) return null
+  const [first = '', second] = parts
+  if (provider === 'venmo') {
+    const page = first.toLowerCase()
+    if (page === 'u') return second ?? null
+    if (second !== undefined) return null
+    return VENMO_PAY_PAGES.has(page) ? venmoRecipient(query) : first
+  }
+  if (second !== undefined && !LINK_AMOUNT.test(second)) return null
+  if (provider === 'cashapp' && !first.startsWith('$')) return null
+  return first
+}
+
+/**
+ * People paste whole links or type the @ / $ sign: take the handle out of those. Null for a link with no handle in it.
+ * A bare handle passes through untouched, so one saved earlier always checks out again.
+ */
+function stripDecor(provider: PayProvider, text: string): string | null {
   let value = text.replace(INVISIBLE, '').trim()
-  const link = value.match(/^(?:https?:\/\/)?(?:www\.|account\.)?(?:venmo\.com|paypal\.me|paypal\.com\/paypalme|cash\.app)\/(.*)$/i)
+  const site = LINK_SITES[provider]
+  const link = site ? value.match(site) : null
   if (link) {
-    value = (link[1] ?? '').split(/[?#]/)[0]!.replace(/\/+$/, '')
-    if (provider === 'venmo') value = value.replace(/^u\//i, '')
-    value = decodeURIComponent(value.split('/')[0] ?? '')
+    const handle = handleInLink(provider, link[1] ?? '')
+    if (handle === null) return null
+    value = handle
   }
   if (provider === 'venmo') value = value.replace(/^[@\uFF20\s]+/, '')
   if (provider === 'cashapp') value = value.replace(/^\$/, '')
@@ -76,8 +118,9 @@ export function checkHandle(provider: PayProvider, input: unknown): Check {
   if (typeof input !== 'string') return { ok: false, message: MESSAGES[provider] }
   if (input.trim() === '') return { ok: true, value: null }
   if (input.length > 200) return { ok: false, message: MESSAGES[provider] }
-  let value: string
+  let value: string | null
   try { value = stripDecor(provider, input) } catch { return { ok: false, message: MESSAGES[provider] } }
+  if (value === null) return { ok: false, message: MESSAGES[provider] }
   if (provider === 'zelle') {
     const zelle = normalizeZelle(value)
     return zelle ? { ok: true, value: zelle } : { ok: false, message: MESSAGES.zelle }
