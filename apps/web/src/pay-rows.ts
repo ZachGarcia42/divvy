@@ -1,4 +1,4 @@
-import { PAY_LABELS, PAY_PROVIDERS, formatMoney, payLinksFor, payNote, providerSupports, zelleDisplay, type PayHandles, type PayProvider } from '@divvy/domain'
+import { PAY_LABELS, PAY_PROVIDERS, payLinksFor, payNote, providerSupports, zelleDisplay, type PayHandles, type PayProvider } from '@divvy/domain'
 
 export type WebPayRow = {
   provider: PayProvider

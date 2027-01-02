@@ -253,10 +253,14 @@ export function feedAmountText(entry: FeedEntry): string | null {
 export const FEED_PAGE_DEFAULT = 30
 export const FEED_PAGE_MAX = 100
 
-export function clampFeedLimit(raw: unknown): number {
+function clampCount(raw: unknown, fallback: number, max: number): number {
   const n = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : typeof raw === 'number' ? raw : NaN
-  if (!Number.isFinite(n)) return FEED_PAGE_DEFAULT
-  return Math.min(FEED_PAGE_MAX, Math.max(1, Math.floor(n)))
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(max, Math.max(1, Math.floor(n)))
+}
+
+export function clampFeedLimit(raw: unknown): number {
+  return clampCount(raw, FEED_PAGE_DEFAULT, FEED_PAGE_MAX)
 }
 
 export const FEED_SECTION_ROWS_DEFAULT = 4
@@ -264,9 +268,7 @@ export const FEED_SECTION_ROWS_MAX = 10
 
 /** How many entries each group section carries (`?per=`): 4 unless asked, never fewer than 1 or more than 10. */
 export function clampSectionRows(raw: unknown): number {
-  const n = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : typeof raw === 'number' ? raw : NaN
-  if (!Number.isFinite(n)) return FEED_SECTION_ROWS_DEFAULT
-  return Math.min(FEED_SECTION_ROWS_MAX, Math.max(1, Math.floor(n)))
+  return clampCount(raw, FEED_SECTION_ROWS_DEFAULT, FEED_SECTION_ROWS_MAX)
 }
 
 /** A cursor is the sort key of the last row seen: its exact timestamp (microseconds) and id. Opaque to clients. */

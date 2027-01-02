@@ -1,4 +1,4 @@
-import { codeOf, isNetwork, isTransient } from './errors'
+import { codeOf, isTransient } from './errors'
 
 // Same rule as the API's normalizeEmail, so a bad address never leaves the phone.
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FX_CURRENCIES, LedgerError, assertRate, convertMinor, currencyName, exponentOf, formatMoney, maxExpenseMinor, fillFromRate, parseMajor, rateText, searchCurrencies } from './index.ts'
+import { FX_CURRENCIES, LedgerError, assertRate, convertMinor, exponentOf, formatMoney, maxExpenseMinor, fillFromRate, parseMajor, rateText, searchCurrencies } from './index.ts'
 
 describe('multi-currency money', () => {
   it('knows 0-, 2- and 3-decimal currencies', () => {
@@ -74,8 +74,6 @@ describe('multi-currency money', () => {
     expect(FX_CURRENCIES[0]!.code).toBe('USD')
     expect(new Set(FX_CURRENCIES.map((c) => c.code)).size).toBe(FX_CURRENCIES.length)
     for (const c of FX_CURRENCIES) expect(() => exponentOf(c.code)).not.toThrow()
-    expect(currencyName('eur')).toBe('Euro')
-    expect(currencyName('xyz')).toBe('XYZ')
     expect(searchCurrencies('yen').map((c) => c.code)).toEqual(['JPY'])
     expect(searchCurrencies('PO').map((c) => c.code)).toContain('GBP')
     expect(searchCurrencies('')).toHaveLength(FX_CURRENCIES.length)

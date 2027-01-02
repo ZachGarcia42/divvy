@@ -111,10 +111,10 @@ const sameHash = (a: string, b: string) => {
   return x.length === y.length && timingSafeEqual(x, y)
 }
 
-/** 401 sign-in code errors; attemptsLeft is sent back for BAD_CODE. */
 export const COMMENT_TARGETS = ['expense', 'settlement'] as const
 export const COMMENT_MAX = 2000
 
+/** 401 sign-in code errors; attemptsLeft is sent back for BAD_CODE. */
 export class CodeError extends LedgerError {
   constructor(code: 'BAD_CODE' | 'CODE_LOCKED' | 'CODE_EXPIRED', message: string, readonly attemptsLeft?: number) {
     super(code, message)
@@ -263,7 +263,7 @@ export class Repo {
       if (taken) throw new LedgerError('BAD_EMAIL', 'That email is already on another account')
       await this.sql.query(`update users set email = $1 where id = $2`, [link.email, link.user_id])
     }
-    const user = await this.ensureUser(link.purpose === 'email_change' ? link.email : link.email, undefined, link.purpose === 'email_change' ? link.user_id! : undefined)
+    const user = await this.ensureUser(link.email, undefined, link.purpose === 'email_change' ? link.user_id! : undefined)
     if (user.suspended_at) throw new LedgerError('SUSPENDED', 'This account is suspended')
     const session = await this.createSession(user.id)
     const claims = await this.claimRows(user.email)
@@ -1865,7 +1865,7 @@ export class Repo {
     )
     if (!existing) {
       const created = await this.createGroup(alexActor, { name: 'Apartment', currency: 'USD', timezone: 'America/New_York' })
-      const casey = await this.addPerson(alexActor, created.group.id, { displayName: 'Casey' })
+      await this.addPerson(alexActor, created.group.id, { displayName: 'Casey' })
       const jordanParticipant = (await this.one<{ id: string }>(`select id from participants where user_id = $1`, [jordan.id]))!
       await this.sql.query(`insert into memberships (group_id, participant_id, default_weight) values ($1,$2,1)`, [created.group.id, jordanParticipant.id])
       const members = await this.memberRows(created.group.id)
@@ -3173,11 +3173,6 @@ function withSettlementIds(payload: unknown, settlements: Map<string, { fromId: 
     toId: typeof current.toId === 'string' ? current.toId : settlement.toId,
     minor: typeof current.minor === 'number' ? current.minor : settlement.minor,
   }
-}
-
-function labelOf(id: string | null | undefined, labels: Map<string, string>, deletedIds: Set<string>, fallback: string) {
-  if (id && deletedIds.has(id)) return labels.get(id) ?? 'Deleted user'
-  return fallback
 }
 
 /** Replace a leading person slot when the row ends with a fixed template tail. */

@@ -25,23 +25,28 @@ function inChartRange(expense: ChartExpense, from: string, to: string) {
   return !expense.deleted && expense.date >= from && expense.date <= to
 }
 
+/** Sums each in-range expense's point into the bucket `keyOf` names, in first-seen order. */
+function totalsBy<K>(expenses: ChartExpense[], participantId: string, from: string, to: string, keyOf: (expense: ChartExpense) => [string, K]): (K & ChartPoint)[] {
+  const totals = new Map<string, K & ChartPoint>()
+  for (const expense of expenses) {
+    if (!inChartRange(expense, from, to)) continue
+    const [key, label] = keyOf(expense)
+    const point = chartPoint(expense, participantId)
+    const bucket = totals.get(key) ?? { ...label, shareMinor: 0, paidMinor: 0 }
+    bucket.shareMinor += point.shareMinor
+    bucket.paidMinor += point.paidMinor
+    totals.set(key, bucket)
+  }
+  return [...totals.values()]
+}
+
 export function categoryTotals(
   expenses: ChartExpense[],
   participantId: string,
   from: string,
   to: string,
 ): { categoryId: string; shareMinor: number; paidMinor: number }[] {
-  const totals = new Map<string, ChartPoint>()
-  for (const expense of expenses) {
-    if (!inChartRange(expense, from, to)) continue
-    const point = chartPoint(expense, participantId)
-    const bucket = totals.get(expense.categoryId) ?? { shareMinor: 0, paidMinor: 0 }
-    bucket.shareMinor += point.shareMinor
-    bucket.paidMinor += point.paidMinor
-    totals.set(expense.categoryId, bucket)
-  }
-  return [...totals.entries()]
-    .map(([categoryId, bucket]) => ({ categoryId, ...bucket }))
+  return totalsBy(expenses, participantId, from, to, (expense) => [expense.categoryId, { categoryId: expense.categoryId }])
     .sort((a, b) => a.categoryId.localeCompare(b.categoryId))
 }
 
@@ -51,19 +56,10 @@ export function monthlyTotals(
   from: string,
   to: string,
 ): { month: string; shareMinor: number; paidMinor: number }[] {
-  const totals = new Map<string, ChartPoint>()
-  for (const expense of expenses) {
-    if (!inChartRange(expense, from, to)) continue
+  return totalsBy(expenses, participantId, from, to, (expense) => {
     const month = expense.date.slice(0, 7)
-    const point = chartPoint(expense, participantId)
-    const bucket = totals.get(month) ?? { shareMinor: 0, paidMinor: 0 }
-    bucket.shareMinor += point.shareMinor
-    bucket.paidMinor += point.paidMinor
-    totals.set(month, bucket)
-  }
-  return [...totals.entries()]
-    .map(([month, bucket]) => ({ month, ...bucket }))
-    .sort((a, b) => a.month.localeCompare(b.month))
+    return [month, { month }]
+  }).sort((a, b) => a.month.localeCompare(b.month))
 }
 
 export function chartEntries(
@@ -72,18 +68,10 @@ export function chartEntries(
   from: string,
   to: string,
 ): { month: string; categoryId: string; shareMinor: number; paidMinor: number }[] {
-  const totals = new Map<string, { month: string; categoryId: string; shareMinor: number; paidMinor: number }>()
-  for (const expense of expenses) {
-    if (!inChartRange(expense, from, to)) continue
+  return totalsBy(expenses, participantId, from, to, (expense) => {
     const month = expense.date.slice(0, 7)
-    const key = `${month}\0${expense.categoryId}`
-    const point = chartPoint(expense, participantId)
-    const bucket = totals.get(key) ?? { month, categoryId: expense.categoryId, shareMinor: 0, paidMinor: 0 }
-    bucket.shareMinor += point.shareMinor
-    bucket.paidMinor += point.paidMinor
-    totals.set(key, bucket)
-  }
-  return [...totals.values()].sort((a, b) => a.month.localeCompare(b.month) || a.categoryId.localeCompare(b.categoryId))
+    return [`${month}\0${expense.categoryId}`, { month, categoryId: expense.categoryId }]
+  }).sort((a, b) => a.month.localeCompare(b.month) || a.categoryId.localeCompare(b.categoryId))
 }
 
 export function personalChartShares(input: {
