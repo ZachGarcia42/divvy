@@ -2,8 +2,8 @@
 
 export const APPLE_JS_SRC = 'https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js'
 
-/** How long a script may take before it counts as failed (the same wait as an API call). */
-export const SCRIPT_TIMEOUT_MS = 10_000
+/** How long a script may take before it counts as failed. Generous, so a slow connection still gets through. */
+export const SCRIPT_TIMEOUT_MS = 30_000
 
 type ScriptTag = { src: string; async: boolean; addEventListener(type: 'load' | 'error', listener: () => void): void; remove(): void }
 type ScriptDocument = { createElement(tag: 'script'): ScriptTag; head: { appendChild(node: ScriptTag): unknown } }
