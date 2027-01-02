@@ -1,6 +1,6 @@
 // Receipt photo UI: the "Add receipt" row in the Add/Edit sheet, the Receipt card on the expense detail, the take/choose
 // sheet and the full-screen viewer (designs 08-11). One photo per expense. Plain colours here so V2.tsx can import this file.
-import { Ionicons } from '@expo/vector-icons'
+import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useRef, useState } from 'react'
 import { Animated, Linking, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'

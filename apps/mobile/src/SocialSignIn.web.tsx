@@ -1,6 +1,6 @@
 // Web build: Sign in with Apple (Apple JS popup) and Sign in with Google (Google Identity Services button), each with a
 // nonce: the provider gets sha256(raw) as hex and POST /api/auth/<provider> gets raw with platform 'web'.
-import { Ionicons } from '@expo/vector-icons'
+import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useRef, useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { appleWebConfig, appleWebError, appleWebName, nonceFromBytes, providerBody, providerErrorMessage, visibleButtons, type Providers } from './flows/providers'
