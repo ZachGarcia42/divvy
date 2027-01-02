@@ -47,10 +47,9 @@ export function allocateByWeights(total: number, weights: Weighted[], priority?:
 }
 
 function leftoverOrder<T extends { id: string }>(rows: T[], priority: string[]): T[] {
-  const rank = (id: string) => {
-    const at = priority.indexOf(id)
-    return at === -1 ? priority.length : at
-  }
+  const ranks = new Map<string, number>()
+  priority.forEach((id, at) => { if (!ranks.has(id)) ranks.set(id, at) })
+  const rank = (id: string) => ranks.get(id) ?? priority.length
   // Array.prototype.sort is stable, so people outside `priority` keep the order they were listed in.
   return [...rows].sort((a, b) => rank(a.id) - rank(b.id))
 }

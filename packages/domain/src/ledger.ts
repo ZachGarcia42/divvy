@@ -23,15 +23,21 @@ export type Edge = { fromId: string; toId: string; minor: number }
 
 export function expenseNets(expense: LedgerExpense): Map<string, number> {
   const nets = new Map<string, number>()
-  const ids = new Set([
-    ...expense.payers.map((row) => row.participantId),
-    ...expense.shares.map((row) => row.participantId),
-  ])
-  for (const id of ids) {
-    const paid = expense.payers.find((row) => row.participantId === id)?.minor ?? 0
-    const share = expense.shares.find((row) => row.participantId === id)?.minor ?? 0
-    // A reimbursement is outside money coming back, so the signs flip.
-    const net = expense.kind === 'reimbursement' ? share - paid : paid - share
+  // One pass over each side. The first row for a person wins, and payers keep their place ahead of everyone else.
+  const paidBy = new Map<string, number>()
+  for (const row of expense.payers) if (!paidBy.has(row.participantId)) paidBy.set(row.participantId, row.minor ?? 0)
+  const shareOf = new Map<string, number>()
+  for (const row of expense.shares) if (!shareOf.has(row.participantId)) shareOf.set(row.participantId, row.minor ?? 0)
+  // A reimbursement is outside money coming back, so the signs flip.
+  const flip = expense.kind === 'reimbursement'
+  for (const [id, paid] of paidBy) {
+    const share = shareOf.get(id) ?? 0
+    const net = flip ? share - paid : paid - share
+    if (net !== 0) nets.set(id, net)
+  }
+  for (const [id, share] of shareOf) {
+    if (paidBy.has(id)) continue
+    const net = flip ? share : -share
     if (net !== 0) nets.set(id, net)
   }
   return nets
@@ -95,7 +101,20 @@ export function directEdges(expenses: LedgerExpense[], settlements: LedgerSettle
   }
   for (const expense of expenses) {
     if (expense.deleted) continue
-    for (const edge of pairwiseFromNets(expenseNets(expense))) {
+    const nets = expenseNets(expense)
+    // The usual case, one person owed: each debtor owes that person their whole shortfall.
+    let creditor = ''
+    let creditors = 0
+    let whole = true
+    for (const [id, net] of nets) {
+      if (!Number.isSafeInteger(net)) whole = false
+      if (net > 0) { creditor = id; creditors += 1 }
+    }
+    if (creditors === 1 && creditor && whole) {
+      for (const [id, net] of nets) if (net < 0) addDebt(id, creditor, -net)
+      continue
+    }
+    for (const edge of pairwiseFromNets(nets)) {
       addDebt(edge.fromId, edge.toId, edge.minor)
     }
   }

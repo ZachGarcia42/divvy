@@ -98,8 +98,30 @@ const SHARED_SIGNS = new Set(['$', '¥', 'kr'])
 // Intl has no short form for these in en-US (it returns the code), so give the one people actually write.
 const OWN_SYMBOL: Record<string, string> = { SGD: 'S$' }
 
+// Building an Intl.NumberFormat costs far more than the rest of formatMoney, and a long list formats thousands of
+// amounts. Symbols are cached per code, and the cache is dropped if the Intl implementation itself is swapped.
+const symbols = new Map<string, string>()
+let symbolsFrom: unknown
+let symbolsParts: unknown
+
 export function currencySymbol(currency: string): string {
   const code = currency.toUpperCase()
+  const impl = typeof Intl === 'undefined' ? undefined : Intl.NumberFormat
+  const parts = (impl?.prototype as { formatToParts?: unknown } | undefined)?.formatToParts
+  if (impl !== symbolsFrom || parts !== symbolsParts) {
+    symbols.clear()
+    symbolsFrom = impl
+    symbolsParts = parts
+  }
+  let symbol = symbols.get(code)
+  if (symbol === undefined) {
+    symbol = lookupSymbol(code)
+    if (symbols.size < 500) symbols.set(code, symbol)
+  }
+  return symbol
+}
+
+function lookupSymbol(code: string): string {
   const narrow = symbolOf(code, 'narrowSymbol')
   if (!SHARED_SIGNS.has(narrow) || BARE_SIGN_OWNER[narrow] === code) return narrow
   return OWN_SYMBOL[code] ?? symbolOf(code, 'symbol')
@@ -116,17 +138,31 @@ export function formatMoney(minor: number, currency: string): string {
   const symbol = currencySymbol(currency)
   // A currency with no symbol of its own comes back as its code ("KWD", "CHF"): keep it apart from the digits.
   const lead = /^[A-Za-z]{2,}$/.test(symbol) ? `${symbol} ` : symbol
-  return `${negative ? '-' : ''}${lead}${whole.toLocaleString('en-US')}${fraction}`
+  return `${negative ? '-' : ''}${lead}${groupThousands(whole)}${fraction}`
 }
+
+/** What toLocaleString('en-US') prints for a whole number, without going through Intl. */
+function groupThousands(whole: number): string {
+  if (whole < 1000) return String(whole)
+  if (!Number.isSafeInteger(whole)) return whole.toLocaleString('en-US')
+  return String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+const zoneFormats = new Map<string, Intl.DateTimeFormat>()
 
 export function calendarDateInTimeZone(timeZone: string, now: Date): string {
   try {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(now)
+    let format = zoneFormats.get(timeZone)
+    if (!format) {
+      format = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      })
+      if (typeof timeZone === 'string' && zoneFormats.size < 500) zoneFormats.set(timeZone, format)
+    }
+    const parts = format.formatToParts(now)
     const year = parts.find((part) => part.type === 'year')?.value
     const month = parts.find((part) => part.type === 'month')?.value
     const day = parts.find((part) => part.type === 'day')?.value
