@@ -521,9 +521,12 @@ export function createApp(sql: Sql, options?: {
     }
     // Google links only for Gmail/Workspace. Apple links when the ID token's email is verified and is not Hide My Email.
     const mayLink = provider === 'google' ? googleMayLink(identity) : appleMayLink(identity)
-    // One use per token: remember it (jti, else the token's hash) until it expires.
+    // One use per token: remember it (jti, else the hash of its signed input) until it expires.
+    // The signed input (header.payload) is the same however the signature is spelled. Non-JWT strings from test doubles are hashed whole.
+    const parts = token.split('.')
+    const signed = parts.length === 3 ? `${parts[0]}.${parts[1]}` : token
     try {
-      await repo.consumeIdToken(provider, identity.jti ? `jti:${identity.jti}` : `tok:${hashNonce(token)}`, identity.exp ?? null)
+      await repo.consumeIdToken(provider, identity.jti ? `jti:${identity.jti}` : `tok:${hashNonce(signed)}`, identity.exp ?? null)
     } catch (error) {
       if (error instanceof LedgerError && error.code === 'BAD_TOKEN') throw badToken('token already used (replay)')
       throw error
