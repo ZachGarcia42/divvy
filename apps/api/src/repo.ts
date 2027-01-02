@@ -570,6 +570,7 @@ export class Repo {
     const currency = input.currency.toUpperCase()
     exponentOf(currency)
     assertSupportedCurrency(currency)
+    if (typeof input.timezone !== 'string') throw new LedgerError('BAD_TIMEZONE', 'Choose a timezone')
     calendarDateInTimeZone(input.timezone, this.deps.now())
     const id = newId()
     await this.sql.query(
@@ -643,6 +644,10 @@ export class Repo {
     if (emoji !== undefined) await this.sql.query(`update groups set emoji = $1 where id = $2`, [emoji, groupId])
     if (patch.name !== undefined) {
       await this.sql.query(`update groups set name = $1 where id = $2`, [cleanName(patch.name), groupId])
+    }
+    if (patch.timezone !== undefined && typeof patch.timezone !== 'string') throw new LedgerError('BAD_TIMEZONE', 'Choose a timezone')
+    for (const key of ['muted', 'simplify'] as const) {
+      if (patch[key] !== undefined && typeof patch[key] !== 'boolean') throw new LedgerError('BAD_REQUEST', `${key} must be true or false`)
     }
     if (patch.timezone) {
       calendarDateInTimeZone(patch.timezone, this.deps.now())
@@ -1071,8 +1076,10 @@ export class Repo {
     const { group } = await this.requireMember(actor, groupId)
     const today = calendarDateInTimeZone(group.timezone, this.deps.now())
     const date = input.date ?? today
+    if (typeof date !== 'string') throw new LedgerError('BAD_DATE', 'Date must be YYYY-MM-DD')
     assertNotFuture(date, today)
     assertAmount(input.minor, 'Settlement')
+    if (input.note != null && typeof input.note !== 'string') throw new LedgerError('BAD_SETTLEMENT', 'Note must be text')
     if (input.fromId === input.toId) throw new LedgerError('BAD_SETTLEMENT', 'A settlement needs two different people')
     await this.assertCurrentMembers(groupId, [input.fromId, input.toId])
     const id = newId()
@@ -2319,6 +2326,7 @@ export class Repo {
     const today = calendarDateInTimeZone(group.timezone, this.deps.now())
     const description = cleanExpenseDescription(input.description === undefined ? current?.description ?? '' : input.description)
     const date = input.date ?? current?.expense_date ?? today
+    if (typeof date !== 'string') throw new LedgerError('BAD_DATE', 'Date must be YYYY-MM-DD')
     assertNotFuture(date, today)
     const kind = input.kind ?? current?.kind ?? 'expense'
     if (kind !== 'expense' && kind !== 'reimbursement') throw new LedgerError('BAD_EXPENSE', 'Unknown expense type')
@@ -2379,7 +2387,7 @@ export class Repo {
     assertExpenseCap(fields.settlementMinor, groupCurrency)
     let settlementMinor = fields.settlementMinor
     const payers = input.payers ?? current?.lines.filter((line) => line.role === 'payer').map((line) => ({ participantId: line.participant_id, minor: line.minor }))
-    if (!payers) throw new LedgerError('BAD_SPLIT', 'Choose who paid')
+    if (!Array.isArray(payers) || payers.some((row) => typeof obj(row).participantId !== 'string')) throw new LedgerError('BAD_SPLIT', 'Choose who paid')
     const rounding = input.rounding === 'legacy' ? undefined : { payerId: payers[0]?.participantId ?? null }
     const currentShares = current?.lines.filter((line) => line.role === 'share').map((line) => ({ participantId: line.participant_id, minor: line.minor }))
     let spec: SplitSpec | null = input.split ?? null
