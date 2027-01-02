@@ -946,6 +946,9 @@ export class Repo {
     checkVersion(current.version, input.version)
     const prepared = await this.prepareExpense(actor, groupId, { ...expenseToInput(current), ...input }, current)
     await this.sql.tx(async (sql) => {
+      // The check above ran outside this transaction. Lock the row and check again so only one writer per version wins.
+      const held = await sql.query(`select id from expenses where id = $1 and group_id = $2 and version = $3 and deleted_at is null for update`, [expenseId, groupId, current.version])
+      if (!held.length) throw new LedgerError('STALE', 'Someone else changed this. Reload it and try again.')
       await sql.query(`delete from expense_lines where expense_id = $1`, [expenseId])
       await sql.query(`delete from expense_items where expense_id = $1`, [expenseId])
       await sql.query(`delete from expense_extras where expense_id = $1`, [expenseId])
@@ -1019,13 +1022,19 @@ export class Repo {
     if (current.deleted_at) throw new LedgerError('STALE', 'This expense was already deleted')
     if (version === undefined || !Number.isInteger(version)) throw new LedgerError('STALE', 'Reload this expense and try again')
     checkVersion(current.version, version)
-    await this.sql.query(`update expenses set deleted_at = now(), version = version + 1 where id = $1`, [expenseId])
-    await this.activity(this.sql, groupId, actor.participantId, 'expense.deleted', `${actor.displayName} deleted ${expenseLabel(current.description)}`, {
-      expenseId,
-      settlementMinor: current.settlement_minor,
-      description: current.description,
+    await this.sql.tx(async (sql) => {
+      const done = await sql.query(
+        `update expenses set deleted_at = now(), version = version + 1 where id = $1 and group_id = $2 and version = $3 and deleted_at is null returning id`,
+        [expenseId, groupId, current.version],
+      )
+      if (!done.length) throw new LedgerError('STALE', 'Someone else changed this. Reload it and try again.')
+      await this.activity(sql, groupId, actor.participantId, 'expense.deleted', `${actor.displayName} deleted ${expenseLabel(current.description)}`, {
+        expenseId,
+        settlementMinor: current.settlement_minor,
+        description: current.description,
+      })
+      await this.history(sql, expenseId, actor.participantId, 'deleted', null)
     })
-    await this.history(this.sql, expenseId, actor.participantId, 'deleted', null)
     await this.notifyGroup(groupId, actor.participantId, current.description || `${actor.displayName} deleted an expense`, `${actor.displayName} deleted an expense`)
   }
 
@@ -1033,13 +1042,16 @@ export class Repo {
     await this.requireMember(actor, groupId)
     const current = await this.mustExpense(groupId, expenseId)
     if (!current.deleted_at) return // nothing to undo, so nothing for the feed
-    await this.sql.query(`update expenses set deleted_at = null, version = version + 1 where id = $1`, [expenseId])
-    await this.activity(this.sql, groupId, actor.participantId, 'expense.restored', `${actor.displayName} restored ${expenseLabel(current.description)}`, {
-      expenseId,
-      settlementMinor: current.settlement_minor,
-      description: current.description,
+    await this.sql.tx(async (sql) => {
+      const done = await sql.query(`update expenses set deleted_at = null, version = version + 1 where id = $1 and group_id = $2 and deleted_at is not null returning id`, [expenseId, groupId])
+      if (!done.length) return
+      await this.activity(sql, groupId, actor.participantId, 'expense.restored', `${actor.displayName} restored ${expenseLabel(current.description)}`, {
+        expenseId,
+        settlementMinor: current.settlement_minor,
+        description: current.description,
+      })
+      await this.history(sql, expenseId, actor.participantId, 'restored', null)
     })
-    await this.history(this.sql, expenseId, actor.participantId, 'restored', null)
   }
 
   async moveExpense(actor: Actor, groupId: string, expenseId: string, destinationGroupId: string) {
