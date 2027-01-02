@@ -249,7 +249,10 @@ export function evaluate(draft: Draft, memberIds: string[], amountText: string, 
     const carry = draft.percentCarry
     if (carry && carry.total === total && parts.every((row) => row.bps === (carry.bps[row.participantId] ?? 0))) {
       const carried = parts.map((row) => ({ ...row, minor: carry.minors[row.participantId] ?? 0 })).filter((row) => row.bps > 0 || row.minor > 0)
-      return done({ type: 'percent', parts: carried }, '100% of 100%')
+      // Cents the server would refuse are dropped: the plain percents below still make a valid split.
+      try { return done({ type: 'percent', parts: carried }, '100% of 100%') } catch (reason) {
+        if (!(reason instanceof LedgerError)) throw reason
+      }
     }
     return done({ type: 'percent', parts: parts.filter((row) => row.bps > 0) }, '100% of 100%')
   }
@@ -317,13 +320,15 @@ export function switchMethod(draft: Draft, to: SplitMethod, memberIds: string[],
     next.included = Object.fromEntries(memberIds.map((id, i) => [id, any ? weights[i]! > 0 : true]))
   } else if (to === 'exact') {
     if (known) next.exact = Object.fromEntries(memberIds.map((id) => [id, known[id] ? majorString(known[id], currency) : '']))
-    else if (total !== null) {
+    else if (total !== null && sumW > 0) {
       const even = allocateByWeights(total, memberIds.map((id, i) => ({ id, weight: weights[i]! })), payerId ? [payerId, ...memberIds] : memberIds)
       next.exact = Object.fromEntries(even.map((row) => [row.id, row.minor ? majorString(row.minor, currency) : '']))
     }
   } else if (to === 'percent') {
     if (sumW > 0) {
-      const rows = allocateByWeights(10_000, memberIds.map((id, i) => ({ id, weight: weights[i]! })), memberIds)
+      // Largest-remainder rounding (ties in member order), so no percent is a full basis point off its cents.
+      const largestFirst = memberIds.map((id, i) => ({ id, rest: (10_000 * weights[i]!) % sumW })).sort((a, b) => b.rest - a.rest).map((row) => row.id)
+      const rows = allocateByWeights(10_000, memberIds.map((id, i) => ({ id, weight: weights[i]! })), largestFirst)
       next.percent = Object.fromEntries(rows.map((row) => [row.id, row.minor ? bpsText(row.minor) : '']))
       // Two decimals of percent cannot always say which cent went where, so a valid split brings its cents along.
       if (known && total !== null) {
