@@ -923,8 +923,23 @@ export class Repo {
   async createExpense(actor: Actor, groupId: string, input: ExpenseInput) {
     const prepared = await this.prepareExpense(actor, groupId, input, null)
     const id = newId()
+    return this.saveNewExpense(actor, groupId, id, prepared)
+  }
+
+  /**
+   * Stores a prepared expense with its feed and history rows, then tells the group. A recurrence occurrence passes `claim`,
+   * which runs first in the same transaction and throws to roll everything back.
+   */
+  private async saveNewExpense(
+    actor: Actor,
+    groupId: string,
+    id: string,
+    prepared: Awaited<ReturnType<Repo['prepareExpense']>>,
+    occurrence?: { recurrenceId: string; claim: (sql: Sql) => Promise<void> },
+  ) {
     await this.sql.tx(async (sql) => {
-      await this.insertExpense(sql, id, groupId, prepared, null)
+      if (occurrence) await occurrence.claim(sql)
+      await this.insertExpense(sql, id, groupId, prepared, occurrence?.recurrenceId ?? null)
       await this.activity(sql, groupId, actor.participantId, 'expense.created', `${actor.displayName} added ${expenseLabel(prepared.description)}`, {
         expenseId: id,
         settlementMinor: prepared.settlementMinor,
@@ -1806,11 +1821,20 @@ export class Repo {
     const next = nextOccurrence(input.startDate, input.frequency, today, input.endDate)
     if (!next) throw new LedgerError('BAD_DATE', 'That recurrence has no upcoming date')
     assertAmount(input.settlementMinor, 'Amount')
-    assertPayers(input.settlementMinor, input.payers)
-    const shareSum = input.shares.reduce((sum, share) => sum + share.minor, 0)
-    if (shareSum !== input.settlementMinor) throw new LedgerError('UNBALANCED', 'Shares must add up to the total')
-    assertInvolved(input.payers, input.shares)
-    await this.assertCurrentMembers(groupId, [...input.payers.map((row) => row.participantId), ...input.shares.map((row) => row.participantId)])
+    const description = cleanName(input.description)
+    const payers = recurrenceParts(input.payers, 'Choose who paid')
+    assertPayers(input.settlementMinor, payers)
+    if (input.categoryId != null && typeof input.categoryId !== 'string') throw new LedgerError('BAD_CATEGORY', 'Pick a category')
+    // Every occurrence is posted as an expense, so it has to pass the expense rules now.
+    const prepared = await this.prepareExpense(actor, groupId, {
+      description,
+      date: today,
+      categoryId: input.categoryId,
+      originalMinor: input.settlementMinor,
+      originalCurrency: group.settlement_currency,
+      payers,
+      split: { type: 'exact', amounts: recurrenceParts(input.shares, 'Choose how to split this') },
+    }, null)
     const id = newId()
     await this.sql.query(
       `insert into recurrences (id, group_id, description, category_id, kind, settlement_minor, payers, shares, frequency, start_date, next_date, end_date)
@@ -1818,11 +1842,11 @@ export class Repo {
       [
         id,
         groupId,
-        cleanName(input.description),
-        input.categoryId ?? DEFAULT_CATEGORY_ID,
-        input.settlementMinor,
-        JSON.stringify(input.payers),
-        JSON.stringify(input.shares),
+        description,
+        prepared.categoryId,
+        prepared.settlementMinor,
+        JSON.stringify(recurrenceParts(prepared.payers, 'Choose who paid')),
+        JSON.stringify(recurrenceParts(prepared.shares, 'Choose how to split this')),
         input.frequency,
         input.startDate,
         next,
@@ -1848,7 +1872,20 @@ export class Repo {
         [group.id, today],
       )
       for (const recurrence of due) {
-        await this.postRecurrence(group, recurrence, today)
+        // One failing recurrence must not hold up the rest.
+        try {
+          await this.postRecurrence(group, recurrence, today)
+        } catch (error) {
+          if (error instanceof LedgerError && INVALID_RECURRENCE.has(error.code)) {
+            console.warn(`recurrence ${recurrence.id} paused: ${error.code}`)
+            await this.sql.query(
+              `update recurrences set paused = true, pause_reason = 'invalid_recurrence' where id = $1 and next_date = $2 and paused = false`,
+              [recurrence.id, recurrence.next_date],
+            ).catch((failure) => console.error(`recurrence ${recurrence.id} could not be paused`, failure))
+          } else {
+            console.error(`recurrence ${recurrence.id} failed`, error)
+          }
+        }
       }
     }
   }
@@ -2186,20 +2223,21 @@ export class Repo {
     const end = recurrence.end_date ? String(recurrence.end_date) : null
     if (nextDate < today) {
       const upcoming = nextOccurrence(start, frequency, today, end)
-      await this.sql.query(`update recurrences set next_date = $1, paused = $2, pause_reason = $3 where id = $4`, [
+      await this.sql.query(`update recurrences set next_date = $1, paused = $2, pause_reason = $3 where id = $4 and next_date = $5 and paused = false`, [
         upcoming ?? nextDate,
         upcoming ? false : true,
         upcoming ? 'skipped_missed_dates' : 'ended',
         recurrence.id,
+        nextDate,
       ])
       return
     }
-    const payers = JSON.parse(String(recurrence.payers)) as { participantId: string; minor: number }[]
-    const shares = JSON.parse(String(recurrence.shares)) as { participantId: string; minor: number }[]
+    const payers = recurrenceParts(parseJson(String(recurrence.payers)), 'Choose who paid')
+    const shares = recurrenceParts(parseJson(String(recurrence.shares)), 'Choose how to split this')
     const current = new Set((await this.memberRows(group.id)).filter((member) => !member.removed_at).map((member) => member.id))
     const needed = [...payers.map((row) => row.participantId), ...shares.map((row) => row.participantId)]
     if (needed.some((id) => !current.has(id)) || new Set(needed).size < 2) {
-      await this.sql.query(`update recurrences set paused = true, pause_reason = $1 where id = $2`, ['member_removed', recurrence.id])
+      await this.sql.query(`update recurrences set paused = true, pause_reason = $1 where id = $2 and next_date = $3 and paused = false`, ['member_removed', recurrence.id, nextDate])
       return
     }
     const actor = await this.one<{ user_id: string; id: string }>(
@@ -2210,22 +2248,32 @@ export class Repo {
     )
     if (!actor?.user_id) return
     const actorUser = await this.actorFor(await this.mustUser(actor.user_id))
-    const created = await this.createExpense(actorUser, group.id, {
+    const upcoming = nextOccurrence(start, frequency, nextDate, end)
+    const prepared = await this.prepareExpense(actorUser, group.id, {
       description: String(recurrence.description),
       date: nextDate,
       categoryId: String(recurrence.category_id),
       originalMinor: Number(recurrence.settlement_minor),
       originalCurrency: group.settlement_currency,
       payers,
-      split: { type: 'exact', amounts: shares.map((share) => ({ participantId: share.participantId, minor: share.minor })) },
-    })
-    await this.sql.query(`update expenses set recurrence_id = $1 where id = $2`, [recurrence.id, created.id])
-    const upcoming = nextOccurrence(start, frequency, nextDate, end)
-    await this.sql.query(`update recurrences set next_date = $1, paused = $2, pause_reason = null where id = $3`, [
-      upcoming ?? nextDate,
-      !upcoming,
-      recurrence.id,
-    ])
+      split: { type: 'exact', amounts: shares },
+    }, null)
+    // Advancing the schedule claims this occurrence: of two overlapping ticks only one matches the row.
+    const taken = new Error('This occurrence was already posted')
+    try {
+      await this.saveNewExpense(actorUser, group.id, newId(), prepared, {
+        recurrenceId: String(recurrence.id),
+        claim: async (sql) => {
+          const claimed = await sql.query(
+            `update recurrences set next_date = $1, paused = $2, pause_reason = null where id = $3 and next_date = $4 and paused = false returning id`,
+            [upcoming ?? nextDate, !upcoming, recurrence.id, nextDate],
+          )
+          if (!claimed.length) throw taken
+        },
+      })
+    } catch (error) {
+      if (error !== taken) throw error
+    }
   }
 
   private async pauseRecurrencesFor(groupId: string, participantId: string) {
@@ -2252,6 +2300,9 @@ export class Repo {
       [group.id],
     )
     if (Number(used?.n ?? 0) > 0) throw new LedgerError('CURRENCY_LOCKED', 'This group already has expenses, so its currency can’t change. Start a new group in the other currency.')
+    if (await this.one(`select 1 as ok from recurrences where group_id = $1 limit 1`, [group.id])) {
+      throw new LedgerError('CURRENCY_LOCKED', 'This group already has repeating expenses, so its currency can’t change. Start a new group in the other currency.')
+    }
     const ledger = await this.loadLedger(group.id)
     const updates: { id: string; settlementMinor: number; rate: string | null; overridden: boolean }[] = []
     for (const expense of ledger.raw) {
@@ -3014,6 +3065,15 @@ function str(value: unknown): string | null {
 
 function settlementPayload(settlementId: string, row: { from_participant_id: string; to_participant_id: string; minor: number } | null) {
   return row ? { settlementId, minor: Number(row.minor), fromId: row.from_participant_id, toId: row.to_participant_id } : { settlementId }
+}
+
+/** Errors that mean a stored recurrence can never post. Anything else (a database hiccup, a member leaving mid-tick) is retried. */
+const INVALID_RECURRENCE = new Set(['BAD_AMOUNT', 'TOO_LARGE', 'BAD_SPLIT', 'UNBALANCED', 'TOO_FEW', 'BAD_CATEGORY', 'BAD_DESCRIPTION', 'BAD_EXPENSE', 'BAD_DATE'])
+
+/** A recurrence's payers or shares, reduced to the two fields that are stored. Amounts are checked by the expense rules. */
+function recurrenceParts(value: unknown, missing: string): { participantId: string; minor: number }[] {
+  if (!Array.isArray(value) || !value.every((row) => typeof obj(row).participantId === 'string')) throw new LedgerError('BAD_SPLIT', missing)
+  return value.map((row) => ({ participantId: row.participantId as string, minor: row.minor as number }))
 }
 
 function parseJson(text: string | null): unknown {
