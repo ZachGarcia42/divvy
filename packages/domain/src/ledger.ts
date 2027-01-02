@@ -79,7 +79,77 @@ export function pairwiseFromNets(nets: Map<string, number>): Edge[] {
       if (part.minor > 0) edges.push({ fromId: debtorId, toId: part.id, minor: part.minor })
     }
   }
+  if (creditors.length > 1 && debtors.length > 1) return balanceCreditors(edges, creditors, debtors)
   return edges
+}
+
+/**
+ * Rounding each debtor on their own can pay one creditor a cent too much and another a cent too little. This moves
+ * single cents along a chain of debtors until every creditor gets exactly their net. A cent only leaves a cell that
+ * was rounded up and only lands in one that was rounded down, so each edge stays within a cent of its exact share.
+ */
+function balanceCreditors(edges: Edge[], creditors: [string, number][], debtors: [string, number][]): Edge[] {
+  const credits = creditors.map(([, net]) => net)
+  const debts = debtors.map(([, net]) => -net)
+  const total = credits.reduce((sum, credit) => sum + credit, 0)
+  if (debts.reduce((sum, debt) => sum + debt, 0) !== total) return edges
+  const colOf = new Map(creditors.map(([id], col) => [id, col]))
+  const over = credits.map((credit) => -credit)
+  for (const edge of edges) over[colOf.get(edge.toId)!]! += edge.minor
+  if (over.every((extra) => extra === 0) || over.reduce((sum, extra) => sum + extra, 0) !== 0) return edges
+
+  const rowOf = new Map(debtors.map(([id], row) => [id, row]))
+  const grid = debts.map(() => credits.map(() => 0))
+  for (const edge of edges) grid[rowOf.get(edge.fromId)!]![colOf.get(edge.toId)!] = edge.minor
+  // How far a cell is above its exact share, scaled by `total` to stay a whole number.
+  const above = (row: number, col: number) => grid[row]![col]! * total - debts[row]! * credits[col]!
+  const rows = debts.map((_, row) => row)
+  const cols = credits.map((_, col) => col)
+
+  /** Shifts one cent from column `from` to some column that is short, and returns that column. */
+  const shift = (from: number): number => {
+    const rowVia = new Map<number, number>()
+    const colVia = new Map<number, number>([[from, -1]])
+    const queue = [from]
+    for (let at = 0; at < queue.length; at++) {
+      const col = queue[at]!
+      const givers = rows.filter((row) => !rowVia.has(row) && above(row, col) > 0).sort((a, b) => above(b, col) - above(a, col))
+      for (const row of givers) {
+        rowVia.set(row, col)
+        const takers = cols.filter((next) => !colVia.has(next) && above(row, next) < 0).sort((a, b) => above(row, a) - above(row, b))
+        for (const next of takers) {
+          colVia.set(next, row)
+          queue.push(next)
+          if (over[next]! >= 0) continue
+          for (let to = next; to !== from;) {
+            const via = colVia.get(to)!
+            const prev = rowVia.get(via)!
+            grid[via]![to]!++
+            grid[via]![prev]!--
+            to = prev
+          }
+          return next
+        }
+      }
+    }
+    // Only amounts too large for exact arithmetic get here.
+    const to = over.findIndex((extra) => extra < 0)
+    const cells = grid.find((line) => line[from]! > 0)!
+    cells[from]!--
+    cells[to]!++
+    return to
+  }
+
+  for (const from of cols) {
+    while (over[from]! > 0) {
+      over[shift(from)]!++
+      over[from]!--
+    }
+  }
+  return debtors.flatMap(([fromId], row) => creditors.flatMap(([toId], col) => {
+    const minor = grid[row]![col]!
+    return minor > 0 ? [{ fromId, toId, minor }] : []
+  }))
 }
 
 export function directEdges(expenses: LedgerExpense[], settlements: LedgerSettlement[]): Edge[] {
