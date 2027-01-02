@@ -64,7 +64,7 @@ describe('merging participants', () => {
 
     // A ledger that no longer adds up (a row revived before this fix) does not block deletion.
     await sql.query(`update settlements set deleted_at = null where id = $1`, [between])
-    expect((await call('GET', '/api/me/deletion-preview')).status).toBe(400)
+    expect((await call('GET', `/api/groups/${groupId}`)).status).toBe(400)
     const userId = (await call('GET', '/api/me')).json.userId as string
     await sql.query(`insert into user_identities (provider, sub, user_id) values ('apple', 'sub-1', $1)`, [userId])
     expect((await call('POST', '/api/me/delete', {})).json.error.code).toBe('APPLE_CONFIRMATION_REQUIRED')
