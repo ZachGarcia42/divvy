@@ -22,6 +22,11 @@ export type Draft = {
    * same), switching back to `origin` restores exactly what was typed there instead of recomputing it.
    */
   trail?: { origin: SplitMethod; at: SplitMethod; amount: string; slice: string }
+  /**
+   * People an Adjust split leaves out: absent from the stored split, or excluded in the method it was switched from.
+   * Anything in such a person's cell (a typed value, or the bare sign the +/- button leaves) brings them in.
+   */
+  adjustExcluded?: string[]
 }
 
 export type Bar = { tone: 'ok' | 'bad' | 'idle'; left: string; right: string }
@@ -264,18 +269,20 @@ export function evaluate(draft: Draft, memberIds: string[], amountText: string, 
   // adjust
   const parts: { participantId: string; minor: number }[] = []
   for (const id of memberIds) {
+    if (!inAdjust(draft, id)) continue
     try { parts.push({ participantId: id, minor: parseAmountText(draft.adjust[id] ?? '', currency, true) }) } catch (reason) {
       return bad('Check the adjustments', reason instanceof Error ? reason.message : 'Not an amount')
     }
   }
   const adjusted = parts.reduce((acc, row) => acc + row.minor, 0)
   if (total === null) return idle(`${money(adjusted)} adjusted`)
+  if (parts.length === 0) return bad('No one is included', 'Pick at least one person')
   const spec: SplitSpec = { type: 'adjust', parts }
   try {
     const rows = computeShares(total, spec, currency, { payerId })
     const rest = total - adjusted
-    const results = Object.fromEntries(rows.map((row) => [row.participantId, row.minor]))
-    return { ok: true, results, bar: { tone: 'ok', left: `${money(rest)} split ${memberIds.length} ways${adjusted ? ` + ${money(adjusted)}` : ''}`, right: '✓ Adds up' }, spec, cta: 'Add expense' }
+    const results = { ...Object.fromEntries(memberIds.map((id) => [id, 0])), ...Object.fromEntries(rows.map((row) => [row.participantId, row.minor])) }
+    return { ok: true, results, bar: { tone: 'ok', left: `${money(rest)} split ${plural(parts.length, 'way')}${adjusted ? ` + ${money(adjusted)}` : ''}`, right: '✓ Adds up' }, spec, cta: 'Add expense' }
   } catch (reason) {
     if (!(reason instanceof LedgerError)) throw reason
     const rest = total - adjusted
@@ -289,6 +296,28 @@ function currentWeights(draft: Draft, memberIds: string[], results: Record<strin
   if (results && Object.keys(results).length) return memberIds.map((id) => results[id] ?? 0)
   if (draft.method === 'equal') return memberIds.map((id) => (draft.included[id] ? 1 : 0))
   return memberIds.map(() => 1)
+}
+
+const inAdjust = (draft: Draft, id: string) => !draft.adjustExcluded?.includes(id) || !!(draft.adjust[id] ?? '').trim()
+
+function excludeFromAdjust(draft: Draft, out: string[]) {
+  if (out.length) draft.adjustExcluded = out
+  else delete draft.adjustExcluded
+}
+
+/** Whether the inputs of `method` give `id` a part of the split, even one that rounds to nothing. Exact amounts never round. */
+function takesPart(draft: Draft, method: SplitMethod, id: string): boolean {
+  if (method === 'equal') return !!draft.included[id]
+  if (method === 'shares') return Math.floor(draft.shares[id] ?? 0) > 0
+  return method === 'percent' && (parsePercentBps(draft.percent[id] ?? '') ?? 0) > 0
+}
+
+/** Whether `method` says who takes part even before an amount is typed. */
+function settledWithoutAmount(draft: Draft, method: SplitMethod, memberIds: string[]): boolean {
+  if (method === 'equal' || method === 'shares') return memberIds.some((id) => takesPart(draft, method, id))
+  if (method !== 'percent') return false
+  const bps = memberIds.map((id) => parsePercentBps(draft.percent[id] ?? ''))
+  return bps.every((b) => b !== null) && bps.reduce<number>((acc, b) => acc + b!, 0) === 10_000
 }
 
 /**
@@ -311,7 +340,16 @@ export function switchMethod(draft: Draft, to: SplitMethod, memberIds: string[],
   const settle = (result: Draft): Draft => ({ ...result, trail: { origin, at: to, amount: stamp, slice: sliceOf(result, to) } })
   const sumW = weights.reduce((a, b) => a + b, 0)
   // A half-typed or invalid split in another method does not carry: the target keeps what is already there.
-  if (!known && draft.method !== 'equal') return settle(next)
+  if (!known && draft.method !== 'equal') {
+    // Who is left out of a complete % or Shares split is known without an amount, so Adjust keeps that much.
+    const from = to === 'adjust' && total === null ? [origin, draft.method].find((m) => settledWithoutAmount(draft, m, memberIds)) : undefined
+    if (from) {
+      const out = memberIds.filter((id) => !takesPart(draft, from, id))
+      excludeFromAdjust(next, out)
+      if (out.length) next.adjust = { ...draft.adjust, ...blank(out, '') }
+    }
+    return settle(next)
+  }
   if (to === 'equal') {
     const any = weights.some((w) => w > 0)
     next.included = Object.fromEntries(memberIds.map((id, i) => [id, any ? weights[i]! > 0 : true]))
@@ -334,20 +372,27 @@ export function switchMethod(draft: Draft, to: SplitMethod, memberIds: string[],
     next.shares = sharesCarrying(weights, memberIds, known, total, payerId)
   } else {
     // adjust: an even split carries as all zeros; an uneven one as offsets from the even base, which reproduces it exactly.
+    // Excluded people stay excluded. Membership is read where this run of switches began, before any method in between
+    // turned a share that rounded to 0 into a blank.
+    const from = origin !== draft.method && evaluate({ ...draft, method: origin }, memberIds, amountText, currency, payerId).ok ? origin : draft.method
+    const taking = memberIds.filter((id) => takesPart(draft, from, id) || (known?.[id] ?? 0) > 0)
+    const kept = taking.length ? taking : memberIds
+    const out = memberIds.filter((id) => !kept.includes(id))
+    excludeFromAdjust(next, out)
     if (known && total !== null) {
-      const amounts = memberIds.map((id) => known[id] ?? 0)
+      const amounts = kept.map((id) => known[id] ?? 0)
       const spread = Math.max(...amounts) - Math.min(...amounts)
-      const evenSplit = allocateByWeights(total, memberIds.map((id) => ({ id, weight: 1 })), payerId ? [payerId, ...memberIds] : memberIds)
+      const evenSplit = allocateByWeights(total, kept.map((id) => ({ id, weight: 1 })), payerId ? [payerId, ...memberIds] : memberIds)
       // Blank adjustments mean "an even split", which only reproduces the cents when the leftover cent lands on the same people.
       if (spread <= 1 && evenSplit.every((row, i) => row.minor === amounts[i])) next.adjust = blank(memberIds, '')
       else {
-        const base = Math.floor(total / memberIds.length)
-        next.adjust = Object.fromEntries(memberIds.map((id, i) => {
+        const base = Math.floor(total / kept.length)
+        next.adjust = { ...blank(memberIds, ''), ...Object.fromEntries(kept.map((id, i) => {
           const adj = amounts[i]! - base
           return [id, adj === 0 ? '' : `${adj > 0 ? '+' : '-'}${majorString(Math.abs(adj), currency)}`]
-        }))
+        })) }
       }
-    }
+    } else if (out.length) next.adjust = { ...draft.adjust, ...blank(out, '') }
   }
   return settle(next)
 }
@@ -369,6 +414,7 @@ export function draftFromSpec(spec: SplitSpec | null, memberIds: string[], curre
       minors: Object.fromEntries(spec.parts.map((r) => [r.participantId, r.minor as number])),
     }
   }
+  if (spec.type === 'adjust') excludeFromAdjust(draft, memberIds.filter((id) => !spec.parts.some((r) => r.participantId === id)))
   return draft
 }
 
