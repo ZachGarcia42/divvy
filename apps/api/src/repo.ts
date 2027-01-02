@@ -340,8 +340,7 @@ export class Repo {
         continue
       }
       const group = await this.mustGroup(membership.group_id)
-      const ledger = await this.loadLedger(membership.group_id)
-      const netMinor = participantNets(ledger.expenses, ledger.settlements).get(actor.participantId) ?? 0
+      const netMinor = await this.netOf(membership.group_id, actor.participantId)
       if (netMinor !== 0) {
         balances.push({ groupId: group.id, groupName: group.name, currency: group.settlement_currency, netMinor })
       }
@@ -988,7 +987,7 @@ export class Repo {
   /** One expense with who changed what and when (oldest first). */
   async expenseDetail(actor: Actor, groupId: string, expenseId: string) {
     await this.requireMember(actor, groupId)
-    const ledger = await this.loadLedger(groupId)
+    const ledger = await this.loadLedger(groupId, expenseId)
     const expense = ledger.views.find((row) => row.id === expenseId)
     if (!expense) throw new LedgerError('NOT_FOUND', 'Expense not found')
     const rows = await this.sql.query<{ id: string; actor_participant_id: string | null; actor_name: string | null; kind: string; changes: string | null; created_at: unknown }>(
@@ -1173,7 +1172,7 @@ export class Repo {
       const other = await this.membership(membership.group_id, otherParticipantId)
       if (!other || other.removed_at) continue
       const group = await this.mustGroup(membership.group_id)
-      const ledger = await this.loadLedger(membership.group_id)
+      const ledger = await this.loadBalances(membership.group_id)
       const edge = paymentBetween(
         suggestedPayments(ledger.expenses, ledger.settlements, group.simplify),
         actor.participantId,
@@ -1559,7 +1558,7 @@ export class Repo {
   async nudge(actor: Actor, groupId: string, toParticipantId: string) {
     const { group } = await this.requireMember(actor, groupId)
     const today = calendarDateInTimeZone(group.timezone, this.deps.now())
-    const ledger = await this.loadLedger(groupId)
+    const ledger = await this.loadBalances(groupId)
     const edge = paymentBetween(suggestedPayments(ledger.expenses, ledger.settlements, group.simplify), actor.participantId, toParticipantId)
     if (!edge || edge.minor <= 0) throw new LedgerError('BAD_NUDGE', 'There is no outstanding balance to nudge')
     try {
@@ -2495,49 +2494,62 @@ export class Repo {
     }
   }
 
-  private async loadLedger(groupId: string) {
-    const expenses = await this.sql.query(
-      // Newest day first; within a day, newest created first, then id as the tiebreaker (the client sorts the same way).
-      `select * from expenses where group_id = $1 order by expense_date desc, created_at desc, id desc`,
-      [groupId],
-    )
-    const createdAtOf = new Map(expenses.map((row) => [String(row.id), row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at)]))
-    const lines = await this.sql.query<{ expense_id: string; participant_id: string; role: string; minor: number }>(
-      `select el.expense_id, el.participant_id, el.role, el.minor
+  /** Every line of a group's expenses, by expense id. */
+  private async groupLines(groupId: string, liveOnly = false) {
+    // One packed row per expense: reading tens of thousands of single rows out of PGlite dominated ledger loads.
+    // Each line is "<p|s><minor>:<id length>:<id>", so any id round-trips (see unpackLines).
+    const rows = await this.sql.query<{ expense_id: string; packed: string }>(
+      `select el.expense_id, string_agg(left(el.role, 1) || el.minor || ':' || length(el.participant_id) || ':' || el.participant_id, '') as packed
        from expense_lines el join expenses e on e.id = el.expense_id
-       where e.group_id = $1`,
+       where e.group_id = $1 and el.role in ('payer', 'share')${liveOnly ? ' and e.deleted_at is null' : ''}
+       group by el.expense_id`,
       [groupId],
     )
-    const settlements = await this.sql.query(
+    return new Map(rows.map((row) => [row.expense_id, unpackLines(row.packed)]))
+  }
+
+  /** Just what balance math needs: live expenses and settlements, in the same order loadLedger returns them. */
+  private async loadBalances(groupId: string): Promise<{ expenses: LedgerExpense[]; settlements: LedgerSettlement[] }> {
+    const expenses = await this.sql.query<{ id: string; kind: 'expense' | 'reimbursement' }>(
+      `select id, kind from expenses where group_id = $1 and deleted_at is null order by expense_date desc, created_at desc, id desc`,
+      [groupId],
+    )
+    const linesOf = await this.groupLines(groupId, true)
+    const settlements = await this.sql.query<{ id: string; from_participant_id: string; to_participant_id: string; minor: number }>(
+      `select id, from_participant_id, to_participant_id, minor from settlements where group_id = $1 and deleted_at is null`,
+      [groupId],
+    )
+    return {
+      expenses: expenses.map((row) => {
+        const lines = linesOf.get(row.id) ?? []
+        const side = (role: string) => lines.filter((line) => line.role === role).map((line) => ({ participantId: line.participant_id, minor: line.minor }))
+        return { id: row.id, deleted: false, kind: row.kind, payers: side('payer'), shares: side('share') }
+      }),
+      settlements: settlements.map((row) => ({ id: row.id, deleted: false, fromId: row.from_participant_id, toId: row.to_participant_id, minor: Number(row.minor) })),
+    }
+  }
+
+  /** A group's expenses and settlements. With `onlyExpenseId`, just that one expense (and no settlements). */
+  private async loadLedger(groupId: string, onlyExpenseId?: string) {
+    const one = onlyExpenseId !== undefined
+    const expenses = one
+      ? await this.sql.query(`select * from expenses where group_id = $1 and id = $2`, [groupId, onlyExpenseId])
+      : await this.sql.query(
+        // Newest day first; within a day, newest created first, then id as the tiebreaker (the client sorts the same way).
+        `select * from expenses where group_id = $1 order by expense_date desc, created_at desc, id desc`,
+        [groupId],
+      )
+    const createdAtOf = new Map(expenses.map((row) => [String(row.id), row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at)]))
+    const linesOf = one
+      ? new Map([[onlyExpenseId, await this.sql.query<LineRow>(`select participant_id, role, minor from expense_lines where expense_id = $1`, [onlyExpenseId])]])
+      : await this.groupLines(groupId)
+    const settlements = one ? [] : await this.sql.query(
       `select * from settlements where group_id = $1`,
       [groupId],
     )
     const nameOf = await this.labeledNameOf(groupId)
     const group = await this.mustGroup(groupId)
-    const raw: ExpenseRecord[] = expenses.map((row) => ({
-      id: String(row.id),
-      group_id: groupId,
-      expense_date: String(row.expense_date),
-      description: String(row.description),
-      category_id: String(row.category_id),
-      kind: String(row.kind) as 'expense' | 'reimbursement',
-      original_currency: String(row.original_currency),
-      original_minor: Number(row.original_minor),
-      settlement_minor: Number(row.settlement_minor),
-      rate: row.rate ? String(row.rate) : null,
-      rate_source: row.rate_source ? String(row.rate_source) : null,
-      rate_date: row.rate_date ? String(row.rate_date) : null,
-      overridden: row.overridden === true || row.overridden === 't' || row.overridden === 'true',
-      version: Number(row.version),
-      split_method: row.split_method ? String(row.split_method) : null,
-      split_inputs: row.split_inputs ? String(row.split_inputs) : null,
-      deleted_at: row.deleted_at ? String(row.deleted_at) : null,
-      lines: lines.filter((line) => line.expense_id === row.id).map((line) => ({
-        participant_id: line.participant_id,
-        role: line.role,
-        minor: Number(line.minor),
-      })),
-    }))
+    const raw: ExpenseRecord[] = expenses.map((row) => toExpenseRecord(row, groupId, linesOf.get(String(row.id)) ?? []))
     const domainExpenses: LedgerExpense[] = raw.map(toDomainExpense)
     const domainSettlements: LedgerSettlement[] = settlements.map((row) => ({
       id: String(row.id),
@@ -2592,8 +2604,8 @@ export class Repo {
         version: Number(row.version),
         deleted: Boolean(row.deleted_at),
       })),
-      chartExpenses: raw.map((expense) => ({
-        ...toDomainExpense(expense),
+      chartExpenses: raw.map((expense, index) => ({
+        ...domainExpenses[index]!,
         categoryId: expense.category_id,
         date: expense.expense_date,
         originalMinor: expense.original_minor,
@@ -2605,14 +2617,31 @@ export class Repo {
     }
   }
 
+  /** One person's net in a group, summed by the database. Same arithmetic as participantNets. */
+  private async netOf(groupId: string, participantId: string) {
+    const row = await this.one<{ net: string | number | null }>(
+      `select
+         coalesce((select sum(case when (el.role = 'payer') = (e.kind = 'reimbursement') then -el.minor::bigint else el.minor::bigint end)
+           from expenses e join expense_lines el on el.expense_id = e.id
+           where e.group_id = $1 and e.deleted_at is null and el.participant_id = $2 and el.role in ('payer', 'share')), 0)
+         + coalesce((select sum(case when from_participant_id = $2 then minor::bigint else -minor::bigint end)
+           from settlements
+           where group_id = $1 and deleted_at is null and from_participant_id <> to_participant_id
+             and (from_participant_id = $2 or to_participant_id = $2)), 0) as net`,
+      [groupId, participantId],
+    )
+    return Number(row?.net ?? 0)
+  }
+
   private async balanceSummary(groupId: string, participantId: string) {
     const group = await this.mustGroup(groupId)
-    const ledger = await this.loadLedger(groupId)
-    const net = participantNets(ledger.expenses, ledger.settlements).get(participantId) ?? 0
+    const net = await this.netOf(groupId, participantId)
     const members = this.labeledMembers(await this.memberRows(groupId)).filter((member) => !member.removed_at).map((member) => member.display_name)
-    const latest = ledger.views
-      .filter((expense) => !expense.deleted)
-      .sort((a, b) => b.date.localeCompare(a.date))[0]
+    const latest = await this.one<{ description: string; date: string }>(
+      `select description, expense_date as date from expenses where group_id = $1 and deleted_at is null
+       order by expense_date desc, created_at desc, id desc limit 1`,
+      [groupId],
+    )
     return {
       summary: {
         id: group.id,
@@ -2778,10 +2807,10 @@ export class Repo {
   }
 
   private async mustExpense(groupId: string, expenseId: string) {
-    const ledger = await this.loadLedger(groupId)
-    const expense = ledger.raw.find((row) => row.id === expenseId)
-    if (!expense) throw new LedgerError('NOT_FOUND', 'Expense not found')
-    return expense
+    const row = await this.one<Record<string, unknown>>(`select * from expenses where id = $1 and group_id = $2`, [expenseId, groupId])
+    if (!row) throw new LedgerError('NOT_FOUND', 'Expense not found')
+    const lines = await this.sql.query<LineRow>(`select participant_id, role, minor from expense_lines where expense_id = $1`, [expenseId])
+    return toExpenseRecord(row, groupId, lines)
   }
 
   private async mustCategory(categoryId: string, groupId: string) {
@@ -2944,6 +2973,56 @@ type ExpenseRecord = {
   lines: { participant_id: string; role: string; minor: number }[]
   scaledPayers?: { participantId: string; minor: number }[]
   scaledShares?: { participantId: string; minor: number }[]
+}
+
+type LineRow = { participant_id: string; role: string; minor: number }
+
+/** Reads the packed lines loadLedger selects. */
+export function unpackLines(packed: string): LineRow[] {
+  const lines: LineRow[] = []
+  let at = 0
+  while (at < packed.length) {
+    const role = packed[at] === 'p' ? 'payer' : 'share'
+    const first = packed.indexOf(':', at)
+    const second = packed.indexOf(':', first + 1)
+    const length = Number(packed.slice(first + 1, second))
+    let end = second + 1 + length
+    // Postgres counts code points; JavaScript counts UTF-16 units.
+    for (let i = second + 1; i < end; i++) {
+      const unit = packed.charCodeAt(i)
+      if (unit >= 0xd800 && unit <= 0xdbff) { end++; i++ }
+    }
+    lines.push({ participant_id: packed.slice(second + 1, end), role, minor: Number(packed.slice(at + 1, first)) })
+    at = end
+  }
+  return lines
+}
+
+function toExpenseRecord(row: Record<string, unknown>, groupId: string, lines: LineRow[]): ExpenseRecord {
+  return {
+    id: String(row.id),
+    group_id: groupId,
+    expense_date: String(row.expense_date),
+    description: String(row.description),
+    category_id: String(row.category_id),
+    kind: String(row.kind) as 'expense' | 'reimbursement',
+    original_currency: String(row.original_currency),
+    original_minor: Number(row.original_minor),
+    settlement_minor: Number(row.settlement_minor),
+    rate: row.rate ? String(row.rate) : null,
+    rate_source: row.rate_source ? String(row.rate_source) : null,
+    rate_date: row.rate_date ? String(row.rate_date) : null,
+    overridden: row.overridden === true || row.overridden === 't' || row.overridden === 'true',
+    version: Number(row.version),
+    split_method: row.split_method ? String(row.split_method) : null,
+    split_inputs: row.split_inputs ? String(row.split_inputs) : null,
+    deleted_at: row.deleted_at ? String(row.deleted_at) : null,
+    lines: lines.map((line) => ({
+      participant_id: line.participant_id,
+      role: line.role,
+      minor: Number(line.minor),
+    })),
+  }
 }
 
 function toDomainExpense(expense: ExpenseRecord): LedgerExpense {
