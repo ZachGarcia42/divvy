@@ -1,10 +1,15 @@
 import { LedgerError, assertMinor, exponentOf } from './money.ts'
 
+/** Room for the longest valid rate and then some; stops a rate padded with endless leading zeros from being stored. */
+const MAX_RATE_LENGTH = 40
+
 /** A rate typed or fetched as text: a positive plain decimal (no exponent), at most 12 decimal places. */
 export function assertRate(rate: unknown): string {
   if (typeof rate !== 'string') throw new LedgerError('BAD_RATE', 'Exchange rate must be a positive decimal')
+  if (rate.length > MAX_RATE_LENGTH) throw new LedgerError('BAD_RATE', 'Exchange rate is too long')
   const trimmed = rate.trim()
-  parseRate(trimmed)
+  // Zero spelled "00" is refused here only: an expense saved with such a rate earlier must still convert when it is opened.
+  if (parseRate(trimmed).num === 0n) throw new LedgerError('BAD_RATE', 'Exchange rate must be a positive decimal')
   if ((trimmed.split('.')[1] ?? '').length > 12) throw new LedgerError('BAD_RATE', 'Exchange rate has too many decimal places')
   if (trimmed.replace('.', '').replace(/^0+/, '').length > 18) throw new LedgerError('BAD_RATE', 'Exchange rate has too many digits')
   return trimmed

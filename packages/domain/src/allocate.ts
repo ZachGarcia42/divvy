@@ -139,6 +139,20 @@ function carriedPercentMinors(totalMinor: number, parts: { participantId: string
   return parts.map((row) => ({ participantId: row.participantId, minor: row.minor as number }))
 }
 
+/** The most people one saved split can list. Far above any real group; it keeps oversized requests from tying up the server. */
+export const MAX_SPLIT_ROWS = 500
+
+export function assertPeopleCount(count: number): void {
+  if (count > MAX_SPLIT_ROWS) throw new LedgerError('BAD_SPLIT', `A split can include at most ${MAX_SPLIT_ROWS} people`)
+}
+
+/** The server's check before it computes a split. Kept out of `computeShares`, which the split editor calls while rendering. */
+export function assertSplitSize(spec: unknown): void {
+  if (!isObj(spec)) return // computeShares reports the bad shape
+  const rows = spec.type === 'equal' ? spec.participantIds : spec.type === 'exact' ? spec.amounts : spec.parts
+  if (Array.isArray(rows)) assertPeopleCount(rows.length)
+}
+
 export function computeShares(totalMinor: number, spec: SplitSpec, currency?: string, options?: ComputeOptions): { participantId: string; minor: number }[] {
   assertMinor(totalMinor, 'Total')
   assertSplitShape(spec)
@@ -247,12 +261,20 @@ export function assertInvolved(payers: { participantId: string }[], shares: { pa
   return ids
 }
 
-/** What a split is stored as: its method plus the raw inputs the person typed (so an edit reopens as they left it). */
+/**
+ * What a split is stored as: its method plus the raw inputs the person typed (so an edit reopens as they left it).
+ * Only the keys each method knows are kept; anything else sent along is dropped.
+ */
 export function splitToStored(spec: SplitSpec): { method: SplitMethod; inputs: unknown } {
   switch (spec.type) {
     case 'equal': return { method: 'equal', inputs: { participantIds: spec.participantIds } }
-    case 'exact': return { method: 'exact', inputs: { amounts: spec.amounts } }
-    default: return { method: spec.type, inputs: { parts: spec.parts } }
+    case 'exact': return { method: 'exact', inputs: { amounts: spec.amounts.map(({ participantId, minor }) => ({ participantId, minor })) } }
+    case 'percent': return {
+      method: 'percent',
+      inputs: { parts: spec.parts.map(({ participantId, bps, minor }) => (typeof minor === 'number' ? { participantId, bps, minor } : { participantId, bps })) },
+    }
+    case 'shares': return { method: 'shares', inputs: { parts: spec.parts.map(({ participantId, weight }) => ({ participantId, weight })) } }
+    case 'adjust': return { method: 'adjust', inputs: { parts: spec.parts.map(({ participantId, minor }) => ({ participantId, minor })) } }
   }
 }
 

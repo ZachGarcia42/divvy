@@ -1,4 +1,4 @@
-import { allocateByWeights, computeShares } from './allocate.ts'
+import { allocateByWeights, assertPeopleCount, computeShares } from './allocate.ts'
 import { fillFromRate } from './fx.ts'
 import { LedgerError, assertMinor } from './money.ts'
 
@@ -8,22 +8,33 @@ export type DraftItem = {
   participantIds: string[]
 }
 
+const MAX_ITEMS = 100
+const MAX_ITEM_LABEL = 100
+
 export function sharesFromItems(input: {
   items: DraftItem[]
   taxMinor: number
   tipMinor: number
   discountMinor: number
 }): { totalMinor: number; shares: { participantId: string; minor: number }[] } {
+  // Items come straight from request JSON, so their shape is checked here.
+  if (!Array.isArray(input.items)) throw new LedgerError('BAD_SPLIT', 'Items must be a list')
   if (input.items.length === 0) throw new LedgerError('BAD_SPLIT', 'Add at least one item')
+  if (input.items.length > MAX_ITEMS) throw new LedgerError('BAD_SPLIT', `A bill can have at most ${MAX_ITEMS} items`)
   for (const extra of [input.taxMinor, input.tipMinor, input.discountMinor]) {
     assertMinor(extra, 'Adjustment')
     if (extra < 0) throw new LedgerError('BAD_AMOUNT', 'Tax, tip, and discount cannot be negative')
   }
   const subtotals = new Map<string, number>()
   for (const item of input.items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new LedgerError('BAD_SPLIT', 'Each item needs a name, an amount and people')
     assertMinor(item.minor, 'Item')
     if (item.minor <= 0) throw new LedgerError('BAD_AMOUNT', 'Each item needs a positive amount')
-    if (!item.label.trim()) throw new LedgerError('BAD_SPLIT', 'Each item needs a name')
+    if (typeof item.label !== 'string' || !item.label.trim()) throw new LedgerError('BAD_SPLIT', 'Each item needs a name')
+    if (item.label.length > MAX_ITEM_LABEL) throw new LedgerError('BAD_SPLIT', `Use an item name of ${MAX_ITEM_LABEL} characters or fewer`)
+    if (!Array.isArray(item.participantIds)) throw new LedgerError('BAD_SPLIT', `Assign ${item.label} to someone`)
+    assertPeopleCount(item.participantIds.length)
+    if (!item.participantIds.every((id) => typeof id === 'string')) throw new LedgerError('BAD_SPLIT', `Assign ${item.label} to someone`)
     if (item.participantIds.length === 0) {
       throw new LedgerError('BAD_SPLIT', `Assign ${item.label} to someone`)
     }
@@ -34,6 +45,7 @@ export function sharesFromItems(input: {
     for (const part of parts) {
       subtotals.set(part.id, (subtotals.get(part.id) ?? 0) + part.minor)
     }
+    assertPeopleCount(subtotals.size)
   }
   const people = [...subtotals.entries()].map(([id, minor]) => ({ id, weight: minor }))
   const base = people.reduce((sum, person) => sum + person.weight, 0)

@@ -9,6 +9,7 @@ import {
   assertInvolved,
   assertIsoDate,
   assertRate,
+  assertSplitSize,
   assertNotFuture,
   assertPayers,
   buildFeedEntry,
@@ -2349,6 +2350,9 @@ export class Repo {
       }
     }
     const marketRate = applied?.rate ?? null
+    // An expense stored at zero before that was refused can still be edited, as long as its amount stays the same.
+    const keepsLegacyZero = (minor: number, currency: string) => current?.settlement_minor === 0 && minor === current.original_minor && currency === current.original_currency
+    if (input.settlementMinor !== undefined && !(input.settlementMinor === 0 && keepsLegacyZero(originalMinor, originalCurrency))) assertAmount(input.settlementMinor, 'Amount')
     const base = current
       ? {
           originalMinor: current.original_minor,
@@ -2377,6 +2381,13 @@ export class Repo {
     })
     // The $100,000 limit is on what the expense counts as in the group's currency (the converted amount), not on the typed amount.
     assertExpenseCap(fields.settlementMinor, groupCurrency)
+    const assertAboveZero = () => {
+      if (fields.settlementMinor <= 0 && !keepsLegacyZero(fields.originalMinor, fields.originalCurrency)) {
+        throw new LedgerError('BAD_AMOUNT', `This amount is too small: converted to ${groupCurrency} it comes to ${formatMoney(0, groupCurrency)}`)
+      }
+    }
+    // With items the total comes from them, and the amount sent beside them may be a placeholder.
+    if (!input.items) assertAboveZero()
     let settlementMinor = fields.settlementMinor
     const payers = input.payers ?? current?.lines.filter((line) => line.role === 'payer').map((line) => ({ participantId: line.participant_id, minor: line.minor }))
     if (!payers) throw new LedgerError('BAD_SPLIT', 'Choose who paid')
@@ -2387,6 +2398,7 @@ export class Repo {
       // The amount moved but no new split came with it: replay the stored method on the new total.
       spec = splitFromStored(current.split_method, current.split_inputs)
     }
+    assertSplitSize(spec)
     let shares = spec ? computeShares(settlementMinor, spec, group.settlement_currency, rounding) : currentShares
     let stored: { method: string; inputs: unknown } | null = spec
       ? splitToStored(spec)
@@ -2407,6 +2419,7 @@ export class Repo {
       fields.rate = itemized.rate
       fields.overridden = false
       assertExpenseCap(fields.settlementMinor, groupCurrency)
+      assertAboveZero()
       shares = itemized.shares
       itemRows = input.items
       stored = null
