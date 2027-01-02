@@ -6,7 +6,10 @@ import { useEffect, useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import type { GroupDetail } from './types'
 
-const T = { card: '#ffffff', teal: '#0f766e', mint: '#cfe3db', soft: '#f3faf7', ink: '#12201a', body: '#3a453f', muted: '#5c6c64' }
+import { liveUi } from './theme/live'
+import { registerThemeBinder, useTheme } from './theme/ThemeProvider'
+const U = liveUi()
+const T = { get card() { return U.card }, get teal() { return U.teal }, get mint() { return U.glow }, get glow() { return U.glow }, get line() { return U.line }, get bg() { return U.bg }, get elevated() { return U.elevated }, get owedBg() { return U.owedBg }, get soft() { return U.elevated }, get ink() { return U.ink }, get body() { return U.body }, get muted() { return U.muted } }
 
 const KEY = 'divvy.simplifyInfo.v1'
 
@@ -22,15 +25,17 @@ function ledgerOf(detail: GroupDetail) {
   }
 }
 
-export function SimplifyCard({ detail, onToggle, busy }: { detail: GroupDetail; onToggle?: () => void; busy?: boolean }) {
+export function SimplifyCard({ detail, onToggle, busy, startCollapsed = false }: { detail: GroupDetail; onToggle?: () => void; busy?: boolean; startCollapsed?: boolean }) {
+  useTheme()
   const simplified = detail.group.simplify !== false
   const [open, setOpen] = useState(false)
   const [ready, setReady] = useState(false)
   useEffect(() => {
     let live = true
+    if (startCollapsed) { setOpen(false); setReady(true); return () => { live = false } }
     AsyncStorage.getItem(KEY).then((value) => { if (live) { setOpen(value !== 'seen'); setReady(true) } }).catch(() => { if (live) { setOpen(true); setReady(true) } })
     return () => { live = false }
-  }, [])
+  }, [startCollapsed])
   const savings = simplified ? simplifySavings({ ...ledgerOf(detail), payments: detail.payments, nets: detail.nets }) : null
   const money = formatMoney(SIMPLIFY_EXAMPLE.minor, detail.currency)
   const dismiss = () => { setOpen(false); void AsyncStorage.setItem(KEY, 'seen') }
@@ -87,8 +92,8 @@ export function SimplifyCard({ detail, onToggle, busy }: { detail: GroupDetail; 
   )
 }
 
-const s = StyleSheet.create({
-  wrap: { marginTop: 4, marginBottom: 88 },
+function makeS() { return StyleSheet.create({
+  wrap: { marginTop: 4, marginBottom: 120 },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginHorizontal: 4, marginTop: 14, marginBottom: 8 },
   kicker: { fontSize: 12, fontWeight: '800', letterSpacing: 1.1, textTransform: 'uppercase', color: T.muted },
   link: { color: T.teal, fontWeight: '800', fontSize: 13 },
@@ -96,10 +101,10 @@ const s = StyleSheet.create({
   title: { fontSize: 17, fontWeight: '900', color: T.ink, letterSpacing: -0.3 },
   lead: { fontSize: 14, lineHeight: 20, color: T.body, fontWeight: '500' },
   example: { gap: 8, marginTop: 6 },
-  panel: { backgroundColor: T.card, borderWidth: 1, borderColor: '#e3e8e3', borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10, gap: 6 },
-  panelOn: { backgroundColor: '#e7f5f1', borderColor: T.mint },
-  pill: { alignSelf: 'flex-start', fontSize: 11, fontWeight: '800', letterSpacing: 0.7, textTransform: 'uppercase', color: T.muted, backgroundColor: '#f3f5f2', borderRadius: 999, paddingVertical: 4, paddingHorizontal: 8, overflow: 'hidden' },
-  pillOn: { color: T.teal, backgroundColor: '#d5efe8' },
+  panel: { backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 10, gap: 6 },
+  panelOn: { backgroundColor: T.elevated, borderColor: T.glow },
+  pill: { alignSelf: 'flex-start', fontSize: 11, fontWeight: '800', letterSpacing: 0.7, textTransform: 'uppercase', color: T.muted, backgroundColor: T.bg, borderRadius: 999, paddingVertical: 4, paddingHorizontal: 8, overflow: 'hidden' },
+  pillOn: { color: T.teal, backgroundColor: T.owedBg },
   payRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 28 },
   payWho: { fontSize: 15, fontWeight: '800', color: T.ink, flexShrink: 1 },
   payAmt: { fontSize: 15, fontWeight: '800', color: T.ink, fontVariant: ['tabular-nums'] },
@@ -112,4 +117,6 @@ const s = StyleSheet.create({
   doneText: { color: T.teal, fontWeight: '900', fontSize: 15 },
   toggle: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center', marginTop: 4, paddingHorizontal: 4 },
   toggleText: { color: T.teal, fontWeight: '800', fontSize: 14 },
-})
+}) }
+let s = makeS()
+registerThemeBinder(() => { s = makeS() })

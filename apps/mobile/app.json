@@ -5,9 +5,9 @@
     "scheme": "divvy",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "ios": {
-      "supportsTablet": true,
+      "supportsTablet": false,
       "bundleIdentifier": "app.divvy.ledger",
       "config": {
         "usesNonExemptEncryption": false
@@ -20,7 +20,7 @@
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-foreground.png",
         "monochromeImage": "./assets/adaptive-monochrome.png",
-        "backgroundColor": "#0f766e"
+        "backgroundColor": "#060B0E"
       },
       "edgeToEdgeEnabled": true
     },
@@ -48,7 +48,7 @@
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0f766e"
+      "backgroundColor": "#060B0E"
     }
   }
 }

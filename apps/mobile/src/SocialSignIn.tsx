@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native'
 import * as Crypto from 'expo-crypto'
 import { appleFullName, createSubmitGuard, freshGoogleIdToken, googleIds, nonceFromBytes, providerBody, providerErrorMessage, visibleButtons, type GoogleClient, type Providers } from './flows/providers'
+import { GoogleMark } from './GoogleMark'
 
 // Native modules are loaded lazily: Expo Go has neither, and a top-level import would crash the login screen there.
 type AppleModule = typeof import('expo-apple-authentication')
@@ -84,8 +85,8 @@ export function SocialSignIn({ providers, next, onSignIn, onError }: {
       {Apple && (
         <Apple.AppleAuthenticationButton
           buttonType={Apple.AppleAuthenticationButtonType.SIGN_IN}
-          buttonStyle={Apple.AppleAuthenticationButtonStyle.BLACK}
-          cornerRadius={12}
+          buttonStyle={Apple.AppleAuthenticationButtonStyle.WHITE}
+          cornerRadius={16}
           style={styles.apple}
           onPress={busy ? () => undefined : signInWithApple}
         />
@@ -93,6 +94,7 @@ export function SocialSignIn({ providers, next, onSignIn, onError }: {
       {shown.google && (
         <Pressable style={[styles.google, busy && styles.disabled]} disabled={!!busy} onPress={signInWithGoogle} testID="sign-in-google"
           accessibilityRole="button" accessibilityLabel="Sign in with Google" accessibilityState={{ disabled: !!busy, busy: busy === 'google' }}>
+          <GoogleMark />
           <Text style={styles.googleText}>{busy === 'google' ? 'Signing in…' : 'Sign in with Google'}</Text>
         </Pressable>
       )}
@@ -101,9 +103,9 @@ export function SocialSignIn({ providers, next, onSignIn, onError }: {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: 10 },
-  apple: { height: 48, width: '100%' },
-  google: { height: 48, borderRadius: 12, borderWidth: 1, borderColor: '#c9d3cd', backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
-  googleText: { fontSize: 16, fontWeight: '700', color: '#14221c' },
+  stack: { gap: 12 },
+  apple: { height: 52, width: '100%' },
+  google: { height: 52, width: '100%', borderRadius: 16, borderWidth: 1, borderColor: '#747775', backgroundColor: '#FFFFFF', flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center' },
+  googleText: { fontSize: 16, fontWeight: '700', color: '#1F1F1F' },
   disabled: { opacity: 0.5 },
 })

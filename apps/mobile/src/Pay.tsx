@@ -7,7 +7,11 @@ import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-na
 import { BottomSheet } from './BottomSheet'
 import { PAY_TILE, RETURN_HINT, returnQuestion, type PayRow, type PayRows, type PendingPay } from './flows/pay'
 
-const C = { bg: '#f6f7f4', card: '#ffffff', line: '#e4e8e2', teal: '#0f766e', mint: '#cfe3db', soft: '#f3faf7', ink: '#14221c', muted: '#5f6f67', hint: '#5f6f67', red: '#b4323f' }
+import { liveUi } from './theme/live'
+import { registerThemeBinder, useTheme } from './theme/ThemeProvider'
+import { Ionicons } from '@expo/vector-icons'
+const U = liveUi()
+const C = { get bg() { return U.bg }, get card() { return U.card }, get line() { return U.line }, get teal() { return U.teal }, get mint() { return U.glow }, get soft() { return U.elevated }, get ink() { return U.ink }, get muted() { return U.muted }, get hint() { return U.hint }, get red() { return U.red } }
 const web = Platform.OS === 'web'
 const noOutline = (web ? { outlineStyle: 'none' } : {}) as object
 
@@ -22,6 +26,7 @@ function Tile({ provider, dim = false }: { provider: PayProvider; dim?: boolean 
 
 /** The Pay <name> with rows. `rows` are already built for the amount shown above, in the group's currency. */
 export function PayRowsSection({ payeeName, pay, onOpen }: { payeeName: string; pay: PayRows; onOpen: (row: PayRow) => void }) {
+  useTheme()
   const first = payeeName.split(' ')[0] || payeeName
   if (pay.nothing) {
     return (
@@ -37,7 +42,7 @@ export function PayRowsSection({ payeeName, pay, onOpen }: { payeeName: string; 
         <Pressable key={row.provider} style={s.row} onPress={() => onOpen(row)} accessibilityRole={row.copyText ? 'button' : 'link'} accessibilityLabel={row.copyText ? `Copy ${first}'s Zelle contact, ${row.handleText}` : `Pay ${first} with ${row.label}, opens ${row.label} with ${row.opensWith}`} testID={`pay-${row.provider}`}>
           <Tile provider={row.provider} />
           <View style={s.grow}><Text style={s.name}>{row.label}</Text><Text style={s.sub}>{row.sub}</Text></View>
-          <Text style={s.out} accessible={false}>{row.copyText ? '⧉' : '↗'}</Text>
+          <Ionicons name={row.copyText ? 'copy-outline' : 'open-outline'} size={20} color={C.teal} accessible={false} />
         </Pressable>
       ))}
       {pay.missing.map((provider) => (
@@ -51,6 +56,7 @@ export function PayRowsSection({ payeeName, pay, onOpen }: { payeeName: string; 
 }
 
 export function PayNudge({ onAdd }: { onAdd: () => void }) {
+  useTheme()
   return (
     <View style={s.nudge} testID="pay-nudge">
       <Text style={s.nudgeTitle}>Get paid in one tap</Text>
@@ -70,6 +76,7 @@ const PREFIX: Record<PayProvider, string> = { venmo: '@', paypal: 'paypal.me/', 
 
 /** Account → Payment names. Every field is optional; empty clears it. */
 export function PaymentNamesScreen({ initial, onSave, onDone }: { initial: PayHandles; onSave: (pay: Record<PayProvider, string | null>) => Promise<void>; onDone: () => void }) {
+  useTheme()
   const [values, setValues] = useState<Record<PayProvider, string>>({ venmo: initial.venmo ?? '', paypal: initial.paypal ?? '', cashapp: initial.cashapp ?? '', zelle: initial.zelle ?? '' })
   const [errors, setErrors] = useState<Partial<Record<PayProvider, string>>>({})
   const [saving, setSaving] = useState(false)
@@ -135,6 +142,7 @@ export function PaymentNamesScreen({ initial, onSave, onDone }: { initial: PayHa
 
 /** Shown when the app comes back after a payment link. It only asks; Yes is the one tap that records. */
 export function PayReturnSheet({ pending, busy, onYes, onDifferent, onNotYet }: { pending: PendingPay; busy: boolean; onYes: () => void; onDifferent: () => void; onNotYet: () => void }) {
+  useTheme()
   const money = formatMoney(pending.minor, pending.currency)
   return (
     <BottomSheet onClose={onNotYet} panelStyle={[s.sheet, web && s.sheetWeb]} pillColor="#14221c26" testID="pay-return">
@@ -150,20 +158,20 @@ export function PayReturnSheet({ pending, busy, onYes, onDifferent, onNotYet }: 
   )
 }
 
-const s = StyleSheet.create({
+function makeS() { return StyleSheet.create({
   grow: { flex: 1, minWidth: 0 },
   tile: { width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   tileText: { color: 'white', fontWeight: '900', fontSize: 22 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 72, backgroundColor: C.card, borderWidth: 1, borderColor: C.line, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 10 },
-  dashed: { backgroundColor: '#f1f3f0', borderStyle: 'dashed', borderColor: '#d3dad5' },
+  dashed: { backgroundColor: C.soft, borderStyle: 'dashed', borderColor: C.line },
   name: { fontWeight: '800', fontSize: 17, color: C.ink },
   sub: { fontSize: 13, color: C.muted, fontWeight: '600', marginTop: 2 },
   out: { fontSize: 22, color: C.muted },
   nudge: { marginTop: 14, backgroundColor: C.soft, borderWidth: 1, borderColor: C.mint, borderRadius: 18, padding: 14, gap: 6 },
   nudgeTitle: { color: C.teal, fontWeight: '900', fontSize: 17 },
   nudgeBody: { color: C.muted, fontWeight: '600', fontSize: 14, lineHeight: 20, marginBottom: 6 },
-  btn: { backgroundColor: C.teal, borderRadius: 16, paddingVertical: 16, paddingHorizontal: 16, alignItems: 'center', alignSelf: 'stretch' },
-  btnText: { color: 'white', fontWeight: '800', fontSize: 17 },
+  btn: { backgroundColor: U.cta, borderRadius: 16, minHeight: 52, paddingVertical: 16, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch' },
+  btnText: { color: U.onTeal, fontWeight: '800', fontSize: 16 },
   ghost: { backgroundColor: C.card, borderWidth: 1.5, borderColor: C.mint },
   plain: { paddingVertical: 12, alignItems: 'center' },
   plainText: { color: C.muted, fontWeight: '800', fontSize: 16 },
@@ -182,4 +190,6 @@ const s = StyleSheet.create({
   sheetWeb: { width: '100%', maxWidth: 480, alignSelf: 'center' },
   sheetTitle: { fontSize: 22, fontWeight: '900', color: C.ink, marginTop: 6 },
   sheetBody: { color: C.muted, fontWeight: '600', fontSize: 14, lineHeight: 20, marginBottom: 8 },
-})
+}) }
+let s = makeS()
+registerThemeBinder(() => { s = makeS() })

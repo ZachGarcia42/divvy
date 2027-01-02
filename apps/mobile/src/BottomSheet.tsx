@@ -124,7 +124,7 @@ export function BottomSheet({ onClose, onRequestClose, panelStyle, pillColor, re
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  scrim: { backgroundColor: 'rgba(20,34,28,0.45)' },
+  scrim: { backgroundColor: 'rgba(6, 11, 14, 0.72)' },
   wrap: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'flex-end', pointerEvents: 'box-none' } as object,
   tall: { height: '92%' },
   aboveKeyboard: { maxHeight: '100%' },

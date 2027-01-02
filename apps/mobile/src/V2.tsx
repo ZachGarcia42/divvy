@@ -27,13 +27,14 @@ import { PayNudge, PayRowsSection, paySummary } from './Pay'
 import { SimplifyCard } from './SimplifyCard'
 import { payRowsFor, type PayRow } from './flows/pay'
 import type { PayHandles } from '@divvy/domain'
+import { BlurView } from 'expo-blur'
+import { registerThemeBinder, useTheme } from './theme/ThemeProvider'
+import { DARK, uiFrom, type Ui } from './theme/tokens'
+import { CountMoney } from './ui/CountUp'
+import { DebtFlow } from './ui/DebtFlow'
 
-export const T = {
-  bg: '#f3f5f2', card: '#ffffff', line: '#e3e8e3', teal: '#0f766e', tealD: '#0b5c56', mint: '#cfe3db', soft: '#f3faf7',
-  ink: '#12201a', body: '#3a453f', muted: '#5c6c64', hint: '#5c6c64', red: '#b4323f', redS: '#fbf1f2', amber: '#a15c07', amberS: '#fdf4e3',
-  aqua: '#2dd4bf', ok: '#8ee0c9', bad: '#ffb3ba',
-}
-const AVATARS = [['#d9efe9', '#0f766e'], ['#fde8d4', '#8f5206'], ['#e4e1fb', '#4b3fa8'], ['#fbe1e5', '#b4323f'], ['#e1eefb', '#245a9c']] as const
+export const T: Ui = { ...uiFrom(DARK) }
+const AVATARS = () => T.avatar
 const web = Platform.OS === 'web'
 /** Web only: CSS `order`, so the DOM (keyboard) order can differ from the look. */
 const ord = (n: number) => (web ? { order: n } : undefined) as object | undefined
@@ -43,16 +44,18 @@ const doc = (globalThis as unknown as { document?: { getElementById(id: string):
 if (web && doc && !doc.getElementById('divvy-focus-ring')) {
   const style = doc.createElement('style')
   style.id = 'divvy-focus-ring'
-  style.textContent = `a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [role="button"]:focus-visible, [role="tab"]:focus-visible, [role="checkbox"]:focus-visible, [role="link"]:focus-visible, [tabindex]:not([tabindex="-1"]):focus-visible { outline: 3px solid #2f9e78 !important; outline-offset: -3px !important; }` +
+  style.textContent = `a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [role="button"]:focus-visible, [role="tab"]:focus-visible, [role="checkbox"]:focus-visible, [role="link"]:focus-visible, [tabindex]:not([tabindex="-1"]):focus-visible { outline: 3px solid #2DD4BF !important; outline-offset: -3px !important; }` +
     /* Groups rows: match the row's corner radius and sit 2px outside so the ring does not touch "Settled up". */
-    `[data-testid^="group-"]:focus-visible { outline: 3px solid #2f9e78 !important; outline-offset: 2px !important; border-radius: 12px !important; }`
+    `[data-testid^="group-"]:focus-visible { outline: 3px solid #2DD4BF !important; outline-offset: 2px !important; border-radius: 12px !important; }` +
+    `[data-testid="expense-amount"]:focus, [data-testid="expense-amount"]:focus-visible { outline: none !important; box-shadow: none !important; }`
   doc.head.appendChild(style)
 }
 const noOutline = (web ? { outlineStyle: 'none' } : {}) as object
 
 export function Avatar({ name, index = 0, size = 34, deleted = false }: { name: string; index?: number; size?: number; deleted?: boolean }) {
   const grey = deleted || name.startsWith('Deleted user')
-  const [bg, fg] = grey ? ['#d5d8d6', '#6b7280'] as const : AVATARS[index % AVATARS.length]!
+  const palette = AVATARS()
+  const [bg, fg] = grey ? (T.name === 'dark' ? ['#243036', '#C5D4D2'] as const : ['#d5d8d6', '#3A524F'] as const) : palette[index % palette.length]!
   return (
     <View accessible={false} importantForAccessibility="no-hide-descendants" style={{ width: size, height: size, borderRadius: size * 0.34, backgroundColor: bg, alignItems: 'center', justifyContent: 'center' }}>
       <Text style={{ color: fg, fontWeight: '900', fontSize: size * 0.4 }}>{grey ? '' : (name.trim().charAt(0) || '?').toUpperCase()}</Text>
@@ -84,9 +87,9 @@ function IconShape({ glyph }: { glyph: string }) {
   )
 }
 
-function IconButton({ label, glyph, onPress, testID }: { label: string; glyph: string; onPress: () => void; testID?: string }) {
+function IconButton({ label, glyph, onPress, testID, compact }: { label: string; glyph: string; onPress: () => void; testID?: string; compact?: boolean }) {
   return (
-    <Pressable style={k.ib} onPress={onPress} hitSlop={4} accessibilityRole="button" accessibilityLabel={label} testID={testID}>
+    <Pressable style={[k.ib, compact && k.ibCompact]} onPress={onPress} hitSlop={compact ? { top: 0, bottom: 0, left: 2, right: 2 } : 4} accessibilityRole="button" accessibilityLabel={label} testID={testID}>
       <IconShape glyph={glyph} />
     </Pressable>
   )
@@ -94,14 +97,21 @@ function IconButton({ label, glyph, onPress, testID }: { label: string; glyph: s
 
 export type Tab = 'groups' | 'activity' | 'account'
 export function TabBar({ tab, onTab }: { tab: Tab; onTab: (tab: Tab) => void }) {
+  useTheme()
   const item = (id: Tab, icon: 'people-outline' | 'pulse-outline' | 'person-outline', iconOn: 'people' | 'pulse' | 'person', label: string) => (
-    <Pressable key={id} style={k.tabItem} onPress={() => onTab(id)} accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{ selected: tab === id }} testID={`tab-${id}`}>
+    <Pressable key={id} style={[k.tabItem, tab === id && k.tabItemOn]} onPress={() => onTab(id)} accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{ selected: tab === id }} testID={`tab-${id}`}>
       <Ionicons name={tab === id ? iconOn : icon} size={22} color={tab === id ? T.teal : T.hint} accessible={false} />
       <Text style={[k.tabLabel, tab === id && k.tabOn]}>{label}</Text>
     </Pressable>
   )
   const insets = useSafeAreaInsets()
-  return <View style={[k.tabBar, { paddingBottom: Math.max(14, insets.bottom + 4) }]}>{item('groups', 'people-outline', 'people', 'Groups')}{item('activity', 'pulse-outline', 'pulse', 'Activity')}{item('account', 'person-outline', 'person', 'Account')}</View>
+  return (
+    <View style={[k.tabDockWrap, { paddingBottom: Math.max(12, insets.bottom) }]} pointerEvents="box-none">
+      <BlurView intensity={28} tint={T.name === 'dark' ? 'dark' : 'light'} style={k.tabBar}>
+        {item('groups', 'people-outline', 'people', 'Groups')}{item('activity', 'pulse-outline', 'pulse', 'Activity')}{item('account', 'person-outline', 'person', 'Account')}
+      </BlurView>
+    </View>
+  )
 }
 
 function Eyebrow({ children }: { children: ReactNode }) { return <Text style={k.eye}>{children}</Text> }
@@ -116,21 +126,39 @@ export function GroupsHome({ home, onOpen, onCreate, onPaste, onJoinLink }: {
   const overall = overallUsd(home.groups)
   if (groups.length === 0) return <EmptyGroups onCreate={onCreate} onPaste={onPaste} />
   const tone = netTone(overall.net)
+  useTheme()
   return (
     <>
       <View style={k.top}>
-        <Text style={k.h1} accessibilityRole="header">Groups</Text>
+        <View style={k.grow}>
+          <Text style={k.brandMark}>DIVVY</Text>
+          <Text style={k.h1} accessibilityRole="header">Groups</Text>
+        </View>
       </View>
       <View style={k.hero} testID="overall">
-        <Text style={k.heroK}>Overall, across {overall.groupCount} {overall.groupCount === 1 ? 'group' : 'groups'}</Text>
-        <Text style={k.heroV} testID="overall-net">{overall.net === 0 ? '$0.00' : signedMoney(overall.net)}</Text>
-        <Text style={k.heroS}>
-          {tone === 'settled' && overall.owed === 0 ? 'All settled up' : `You're owed ${formatMoney(overall.owed, 'USD')} · you owe ${formatMoney(overall.owe, 'USD')}`}
-        </Text>
+        <Text style={k.heroK}>Overall balance · across {overall.groupCount} {overall.groupCount === 1 ? 'group' : 'groups'}</Text>
+        {overall.net === 0
+          ? <Text style={k.heroV} testID="overall-net">$0.00</Text>
+          : <CountMoney minor={overall.net} signed style={k.heroV} testID="overall-net" />}
+        <View style={[k.pill, { backgroundColor: tone === 'owe' ? T.heroOweBg : T.heroOwedBg }]}>
+          <Text style={[k.pillText, { color: tone === 'owe' ? T.heroOwe : tone === 'owed' ? T.heroOwed : T.heroInk }]}>
+            {tone === 'owe' ? '↓ You owe net' : tone === 'owed' ? '↑ Owed to you net' : '✓ All settled'}
+          </Text>
+        </View>
+        <View style={k.heroSplit}>
+          <View style={k.heroCol}>
+            <Text style={k.heroNote}>You owe</Text>
+            <Text style={[k.amt, { color: T.heroOwe }]}>{formatMoney(overall.owe, 'USD')}</Text>
+          </View>
+          <View style={k.heroCol}>
+            <Text style={k.heroNote}>Owed to you</Text>
+            <Text style={[k.amt, { color: T.heroOwed }]}>{formatMoney(overall.owed, 'USD')}</Text>
+          </View>
+        </View>
         {overall.leftOut > 0 && <Text style={k.heroNote}>USD groups only. {overall.leftOut} in other currencies not counted.</Text>}
       </View>
       <Eyebrow>Your groups</Eyebrow>
-      <View style={k.card}>
+      <View style={{ gap: 10 }}>
         {groups.map((group, i) => <GroupRow key={group.id} group={group} index={i} today={today} first={i === 0} onPress={() => onOpen(group.id)} />)}
       </View>
       <Pressable style={k.dashed} onPress={() => onCreate()} accessibilityRole="button" accessibilityLabel="Create a group" testID="create-group-card">
@@ -146,19 +174,21 @@ function GroupRow({ group, index, today, first, onPress }: { group: HomeGroup; i
   const tone = netTone(group.yourNetMinor)
   const count = group.members?.length
   const sub = [count ? peopleCount(count) : null, updatedPhrase(group.latest?.date, today)].filter(Boolean).join(' · ')
-  const [bg] = AVATARS[index % AVATARS.length]!
+  const [bg] = AVATARS()[index % AVATARS().length]!
   return (
-    <Pressable style={[k.row, k.groupRow, !first && k.rowLine]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`${title}, ${tone === 'settled' ? 'settled up' : `${NET_WORDS[tone]} ${formatMoney(Math.abs(group.yourNetMinor), group.currency)}`}`} testID={`group-${group.id}`}>
-      <View style={[k.groupIcon, { backgroundColor: bg }]}><Text style={k.groupEmoji} accessible={false}>{emoji}</Text></View>
-      <View style={k.grow}>
-        <Text style={k.t} numberOfLines={1}>{title}</Text>
-        <Text style={k.m} numberOfLines={1}>{sub}</Text>
-      </View>
-      <View style={k.right}>
-        <Text style={[k.amt, tone === 'owed' ? k.pos : tone === 'owe' ? k.neg : k.zero]}>
-          {tone === 'settled' ? 'Settled up' : formatMoney(Math.abs(group.yourNetMinor), group.currency)}
-        </Text>
-        {tone !== 'settled' && <Text style={k.sm}>{NET_WORDS[tone]}</Text>}
+    <Pressable style={[k.card, k.groupRow, { minHeight: 78 }]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`${title}, ${tone === 'settled' ? 'settled up' : `${NET_WORDS[tone]} ${formatMoney(Math.abs(group.yourNetMinor), group.currency)}`}`} testID={`group-${group.id}`}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <View style={[k.groupIcon, { backgroundColor: bg }]}><Text style={k.groupEmoji} accessible={false}>{emoji}</Text></View>
+        <View style={k.grow}>
+          <Text style={k.t} numberOfLines={1}>{title}</Text>
+          <Text style={k.m} numberOfLines={1}>{sub}</Text>
+        </View>
+        <View style={k.right}>
+          <Text style={[k.sm, tone === 'owed' ? k.pos : tone === 'owe' ? k.neg : k.zero]}>{tone === 'settled' ? 'Settled up' : tone === 'owe' ? 'You owe' : 'Owed to you'}</Text>
+          <Text style={[k.amt, tone === 'owed' ? k.pos : tone === 'owe' ? k.neg : k.zero]}>
+            {tone === 'settled' ? formatMoney(0, group.currency) : formatMoney(Math.abs(group.yourNetMinor), group.currency)}
+          </Text>
+        </View>
       </View>
     </Pressable>
   )
@@ -194,7 +224,7 @@ export function CurrencyPicker({ value, onPick, dark, prefix, pinned, tiles }: {
     const label = pinned && item.code === pinned.code ? ` · ${pinned.label}` : ''
     return tiles ? (
       <Pressable key={item.code} style={k.cpRowV3} onPress={() => onPick(item.code)} accessibilityRole="button" accessibilityState={{ selected: on }} accessibilityLabel={`${item.code}, ${item.name}${pinned && item.code === pinned.code ? `, ${pinned.label}` : ''}`} testID={`${prefix}-${item.code}`}>
-        <View style={[k.cpTileV3, on && k.cpTileOn]} accessible={false}><Text style={[k.cpTileTextV3, on && { color: '#ffffff' }]} numberOfLines={1} adjustsFontSizeToFit>{symbolOf(item.code)}</Text></View>
+        <View style={[k.cpTileV3, on && k.cpTileOn]} accessible={false}><Text style={[k.cpTileTextV3, on && { color: T.onTeal }]} numberOfLines={1} adjustsFontSizeToFit>{symbolOf(item.code)}</Text></View>
         <View style={k.grow}>
           <Text style={k.cpCodeV3}>{item.code}</Text>
           <Text style={k.cpNameV3} numberOfLines={1}>{item.name}{label}</Text>
@@ -303,14 +333,16 @@ export function SwitcherSheet({ groups, currentId, onPick, onAll, onClose }: {
 // ───────────────────────── Activity ─────────────────────────
 
 /** Tile colours per tone: teal, neutral and red only. `solid` fills the tile (payments, the one event that matters most); `border` is the white undo tile. */
-const TONE_STYLE: Record<FeedTone, { bg: string; fg: string; border?: string }> = {
-  add: { bg: '#e3f1ec', fg: T.teal },
-  edit: { bg: '#ebeeea', fg: T.ink },
-  delete: { bg: T.redS, fg: T.red },
-  settle: { bg: T.teal, fg: '#ffffff' },
-  undo: { bg: '#ffffff', fg: T.muted, border: '#cfd6d1' },
-  move: { bg: '#ebeeea', fg: T.ink },
-  photo: { bg: '#ebeeea', fg: T.ink },
+function toneStyle(): Record<FeedTone, { bg: string; fg: string; border?: string }> {
+  return {
+    add: { bg: T.soft, fg: T.teal },
+    edit: { bg: T.elevated, fg: T.ink },
+    delete: { bg: T.redS, fg: T.red },
+    settle: { bg: T.cta, fg: T.onTeal },
+    undo: { bg: T.card, fg: T.muted, border: T.line },
+    move: { bg: T.elevated, fg: T.ink },
+    photo: { bg: T.elevated, fg: T.ink },
+  }
 }
 type IconName = ComponentProps<typeof Ionicons>['name']
 const ROW_MIN = 64
@@ -368,7 +400,7 @@ export function ActivityScreen({ group, feed, youId, today, chips, filter = null
 }) {
   const view = feedView(feed)
   const showChips = !group && !!chips && chips.length > 1 && !!onFilter
-  const sectioned = !group && filter === null && !!chips && !flat
+  const sectioned = false
   const filtered = !group && filter !== null
   const chipRef = useRef<ScrollView>(null)
   const chipWidth = useRef<Record<string, number>>({})
@@ -402,7 +434,7 @@ export function ActivityScreen({ group, feed, youId, today, chips, filter = null
         <View style={k.feedChip} testID="activity-group-chip"><Text style={k.groupEmojiSm} accessible={false}>{group.emoji}</Text><Text style={k.feedChipText} numberOfLines={1}>{group.title}</Text></View>
       ) : (
         <Text style={[k.m, { marginHorizontal: 4, marginBottom: 2 }]}>
-          {chosen ? `Everything that happened in ${chosen.title}, newest first.` : sectioned ? 'Everything that happened, split by group.' : 'Everything that happened in your groups, newest first.'}
+          {chosen ? `Everything that happened in ${chosen.title}, newest first.` : 'Everything that happened in your groups, newest first.'}
         </Text>
       )}
       {showChips && (
@@ -505,7 +537,7 @@ function FeedSectionView({ section, youId, today, onOpen, onMore, onLess, onSeeA
 
 function FeedRowView({ entry, first, youId, today, showGroup, showDay, onOpen }: { entry: FeedEntry; first: boolean; youId: string | null; today: string; showGroup: boolean; showDay?: boolean; onOpen: (entry: FeedEntry) => void }) {
   const row = feedRow(entry, youId, { showGroup, showDay, today })
-  const tone = TONE_STYLE[row.tone]
+  const tone = toneStyle()[row.tone]
   return (
     <Pressable style={[k.feedRow, !first && k.rowLine]} onPress={() => onOpen(entry)} accessibilityRole="button" accessibilityLabel={row.label} testID={`feed-${entry.id}`}>
       <View style={[k.feedTile, { backgroundColor: tone.bg }, tone.border ? { borderWidth: 1.5, borderColor: tone.border } : null]} accessible={false}>
@@ -561,25 +593,46 @@ export function DeletedExpense({ entry, youId, timeText, busy, onBack, onRestore
 }
 
 export function AccountScreen({ name, email, pay, onEditName, onPayNames, onSignOut, onDeleteAccount }: { name: string; email?: string | null; pay?: PayHandles; onEditName: () => void; onPayNames?: () => void; onSignOut: () => void; onDeleteAccount?: () => void }) {
+  const { name: theme, setTheme } = useTheme()
   return (
     <>
-      <View style={k.top}><Text style={k.h1} accessibilityRole="header">Account</Text></View>
+      <View style={k.top}>
+        <View>
+          <Text style={k.brandMark}>SETTINGS</Text>
+          <Text style={k.h1} accessibilityRole="header">Account</Text>
+        </View>
+      </View>
       <View style={k.card}>
         <Pressable style={k.row} onPress={onEditName} accessibilityRole="button" accessibilityLabel={`Your name, ${name}. Edit`} testID="name-chip">
           <Avatar name={name} size={42} />
           <View style={k.grow}><Text style={k.t}>{name}</Text><Text style={k.m}>{email ?? 'Friends see this name in every group'}</Text></View>
-          <Text style={k.edit} accessible={false}>✎</Text>
+          <Ionicons name="create-outline" size={20} color={T.muted} accessible={false} />
         </Pressable>
         {onPayNames && (
           <Pressable style={[k.row, k.rowLine]} onPress={onPayNames} accessibilityRole="button" accessibilityLabel={`Payment names. ${paySummary(pay)}`} testID="pay-names-row">
             <View style={k.grow}><Text style={k.t}>Payment names</Text><Text style={k.m} testID="pay-names-summary">{paySummary(pay)}</Text></View>
-            <Text style={k.edit} accessible={false}>›</Text>
+            <Ionicons name="chevron-forward" size={18} color={T.muted} accessible={false} />
           </Pressable>
         )}
       </View>
+      <Eyebrow>Appearance</Eyebrow>
+      <View style={k.card} testID="theme-picker">
+        <Text style={k.t}>Theme</Text>
+        <Text style={k.m}>Dark is the default. Light stays available here.</Text>
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+          {(['dark', 'light'] as const).map((choice) => {
+            const on = theme === choice
+            return (
+              <Pressable key={choice} style={[k.filterChip, on && k.filterChipOn, { flex: 1, justifyContent: 'center' }]} onPress={() => setTheme(choice)} accessibilityRole="button" accessibilityState={{ selected: on }} accessibilityLabel={`${choice === 'dark' ? 'Dark' : 'Light'} theme`} testID={`theme-${choice}`}>
+                <Text style={[k.filterChipText, on && k.filterChipTextOn]}>{choice === 'dark' ? 'Dark' : 'Light'}</Text>
+              </Pressable>
+            )
+          })}
+        </View>
+      </View>
       <Pressable style={[k.btn, k.ghost, { marginTop: 16 }]} onPress={onSignOut} accessibilityRole="button" testID="sign-out"><Text style={[k.btnText, { color: T.red }]}>Sign out</Text></Pressable>
       {onDeleteAccount && (
-        <Pressable style={[k.card, { marginTop: 28 }]} onPress={onDeleteAccount} accessibilityRole="button" accessibilityLabel="Delete account" testID="delete-account-row">
+        <Pressable style={[k.card, { marginTop: 28, backgroundColor: T.dangerBg, borderColor: T.red }]} onPress={onDeleteAccount} accessibilityRole="button" accessibilityLabel="Delete account" testID="delete-account-row">
           <Text style={[k.t, { color: T.red }]}>Delete account</Text>
         </Pressable>
       )}
@@ -624,7 +677,7 @@ export function memberName(detail: GroupDetail, id: string, you = 'You') {
   return detail.members.find((m) => m.id === id)?.name ?? 'Someone'
 }
 
-export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, onShare, onOpenExpense, onSettle, onActivity, onToggleSimplify, simplifyBusy }: {
+export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, onShare, onOpenExpense, onSettle, onAdd, onActivity, onToggleSimplify, simplifyBusy }: {
   detail: GroupDetail; today: string; banner?: ReactNode; footer?: ReactNode; onActivity?: () => void
   onBack: () => void; onSwitcher: () => void; onShare: () => void; onOpenExpense: (id: string) => void; onSettle: () => void; onAdd: () => void
   onToggleSimplify?: () => void; simplifyBusy?: boolean
@@ -635,42 +688,57 @@ export function GroupView({ detail, today, banner, footer, onBack, onSwitcher, o
   const active = detail.members.filter((m) => !m.removed)
   const days = groupByDate(detail.expenses.map((e) => ({ ...e, payers: e.payers, shares: e.shares })), today)
   const payments = [...detail.payments].sort((a, b) => b.minor - a.minor)
+  useTheme()
+  const flowMembers = detail.members.filter((m) => !m.removed).map((m) => ({ id: m.id, name: memberName(detail, m.id) }))
   return (
     <>
-      <View style={k.top}>
-        <IconButton label="Back to Groups" glyph="‹" onPress={onBack} testID="back-to-groups" />
+      <View style={k.groupTop}>
+        <IconButton compact label="Back to Groups" glyph="‹" onPress={onBack} testID="back-to-groups" />
         <Pressable style={k.titleChip} onPress={onSwitcher} accessibilityRole="button" accessibilityLabel={`${title}. Switch group`} testID="group-title-chip">
           <Text style={k.groupEmojiSm} accessible={false}>{emoji}</Text>
           <Text style={k.titleChipText} numberOfLines={1}>{title}</Text>
           <Text style={k.caret} accessible={false}>▾</Text>
         </Pressable>
-        {onActivity && <IconButton label="Activity in this group" glyph="◷" onPress={onActivity} testID="group-activity" />}
-        <IconButton label="Share group link" glyph="⇪" onPress={onShare} testID="share-group-link" />
+        {onActivity && <IconButton compact label="Activity in this group" glyph="◷" onPress={onActivity} testID="group-activity" />}
+        <IconButton compact label="Share group link" glyph="⇪" onPress={onShare} testID="share-group-link" />
+        <Pressable style={[k.ib, k.ibCompact, { backgroundColor: T.cta, borderColor: T.cta }]} hitSlop={{ top: 0, bottom: 0, left: 2, right: 2 }} onPress={onAdd} accessibilityRole="button" accessibilityLabel="Add expense" testID="add-expense">
+          <Text style={{ color: T.onTeal, fontSize: 24, fontWeight: '800', lineHeight: 26 }}>+</Text>
+        </Pressable>
       </View>
       {banner}
       <View style={k.hero}>
-        <Text style={k.heroK}>Your balance</Text>
-        <Text style={k.heroV} testID="group-balance">{youNet === 0 ? 'Settled up' : signedMoney(youNet, detail.currency)}</Text>
-        <Text style={k.heroS}>
-          {youNet === 0 ? `Group spend ${formatMoney(spend, detail.currency)}` : `${youNet > 0 ? 'You are owed' : 'You owe'} · Group spend ${formatMoney(spend, detail.currency)}`}
-        </Text>
-      </View>
-      <Eyebrow>Who pays whom</Eyebrow>
-      <View style={k.card}>
-        {payments.length === 0 && <Text style={k.m}>{detail.expenses.length === 0 ? 'Nothing to settle yet.' : 'Everyone is settled up.'}</Text>}
-        {payments.map((p, i) => (
-          <View key={`${p.fromId}-${p.toId}`} style={[k.row, i > 0 && k.rowLine, { paddingVertical: 8 }]}>
-            <Avatar name={memberName(detail, p.fromId)} index={i} size={30} />
-            <Text style={[k.grow, k.payText]} numberOfLines={1}>{memberName(detail, p.fromId)} <Text style={k.arrow}>→</Text> {memberName(detail, p.toId)}</Text>
-            <Text style={k.amt}>{formatMoney(p.minor, detail.currency)}</Text>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <View style={k.grow}>
+            <Text style={k.heroK}>{youNet < 0 ? 'You owe in this group' : youNet > 0 ? 'Owed to you here' : 'Your balance'}</Text>
+            {youNet === 0
+              ? <Text style={k.heroV} testID="group-balance">Settled up</Text>
+              : <CountMoney minor={Math.abs(youNet)} currency={detail.currency} style={[k.heroV, { color: youNet < 0 ? T.heroOwe : T.heroOwed }]} testID="group-balance" />}
+            <Text style={k.heroS}>
+              {youNet === 0 ? `Group spend ${formatMoney(spend, detail.currency)}` : `${youNet > 0 ? 'You are owed' : 'You owe'} · Group spend ${formatMoney(spend, detail.currency)}`}
+            </Text>
           </View>
-        ))}
-        {payments.length > 0 && (
-          <Pressable style={[k.btn, k.ghost, { marginTop: 10, paddingVertical: 12 }]} onPress={onSettle} accessibilityRole="button" testID="settle-up"><Text style={[k.btnText, { color: T.teal, fontSize: 15 }]}>Settle up</Text></Pressable>
-        )}
-        {payments.length === 0 && detail.settlements.length > 0 && (
-          <Pressable style={[k.btn, k.ghost, { marginTop: 10, paddingVertical: 12 }]} onPress={onSettle} accessibilityRole="button" testID="settle-up"><Text style={[k.btnText, { color: T.teal, fontSize: 15 }]}>See recorded payments</Text></Pressable>
-        )}
+          {(payments.length > 0 || detail.settlements.length > 0) && (
+            <Pressable style={[k.btn, { minHeight: 44, paddingVertical: 10, paddingHorizontal: 16, alignSelf: 'center' }]} onPress={onSettle} accessibilityRole="button" testID="settle-up">
+              <Text style={k.btnText}>{payments.length > 0 ? 'Settle up' : 'See recorded payments'}</Text>
+            </Pressable>
+          )}
+        </View>
+      </View>
+      <View style={{ marginTop: 14 }}>
+        <DebtFlow members={flowMembers} edges={payments} youId={detail.yourParticipantId} currency={detail.currency} onSelect={() => onSettle()}>
+          {payments.length > 0 && (
+            <View style={{ marginTop: 8 }} testID="debt-rows">
+              {payments.map((p, i) => (
+                <Pressable key={`${p.fromId}-${p.toId}`} style={[k.row, i > 0 && k.rowLine, { paddingVertical: 8, minHeight: 44 }]} onPress={onSettle} accessibilityRole="button" accessibilityLabel={`${memberName(detail, p.fromId)} pays ${memberName(detail, p.toId)} ${formatMoney(p.minor, detail.currency)}`}>
+                  <Avatar name={memberName(detail, p.fromId)} index={i} size={30} />
+                  <Text style={[k.grow, k.payText]} numberOfLines={1}>{memberName(detail, p.fromId)} <Text style={k.arrow}>→</Text> {memberName(detail, p.toId)}</Text>
+                  <Text style={k.amt}>{formatMoney(p.minor, detail.currency)}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+        </DebtFlow>
+        {payments.length === 0 && detail.expenses.length > 0 && <Text style={[k.m, { marginTop: 8, marginHorizontal: 4 }]}>Everyone is settled up.</Text>}
       </View>
       <SimplifyCard detail={detail} onToggle={onToggleSimplify} busy={simplifyBusy} />
       {detail.expenses.length === 0 && (
@@ -762,6 +830,7 @@ export function AddSheet({ members, youId, currency, groupName, initial, fetchRa
   const foreign = expCurrency !== currency
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [focused, setFocused] = useState<string | null>(null)
+  const [amountFocused, setAmountFocused] = useState(false)
   const [lastEdited, setLastEdited] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -848,7 +917,7 @@ export function AddSheet({ members, youId, currency, groupName, initial, fetchRa
   }, [overField, ev.bar.left, ev.bar.right])
   const title = initial ? 'Edit expense' : `New expense · ${groupName}`
   return (
-    <BottomSheet onClose={tryClose} onRequestClose={peelBack} panelStyle={[k.ink, web && k.sheetWeb]} pillColor="#ffffff40" fixedHeight testID="add-sheet">
+    <BottomSheet onClose={tryClose} onRequestClose={peelBack} panelStyle={[k.ink, web && k.sheetWeb]} pillColor={T.line} fixedHeight testID="add-sheet">
       <>
           {/* On web the keyboard order follows the DOM: amount … inputs, Save, then Cancel. The header is last in the DOM and
               the CSS `order` puts everything back where it looks right. Native keeps the plain top-to-bottom order. */}
@@ -863,9 +932,9 @@ export function AddSheet({ members, youId, currency, groupName, initial, fetchRa
             <View style={k.bigRow}>
               <Pressable style={[k.ccyPill, foreign && k.dpRing]} onPress={() => setPickCurrency((v) => !v)} accessibilityRole="button" accessibilityState={{ expanded: pickCurrency }} accessibilityLabel={`Currency, ${expCurrency}`} testID="currency-chip"><Text style={k.ccyPillText}>{expCurrency} <Text style={k.ccyCaret}>▾</Text></Text></Pressable>
               <Text style={k.bigC}>{symbolOf(expCurrency)}</Text>
-              <TextInput testID="expense-amount" autoFocus value={amountText} onChangeText={(text) => { setError(null); setAmount(text) }} placeholder={amountPlaceholder(expCurrency)} placeholderTextColor="#ffffff40" keyboardType="decimal-pad" inputMode="decimal" style={[k.big, noOutline, { width: amountWidth(amountText, amountPlaceholder(expCurrency), 54) }]} accessibilityLabel={`Amount in ${expCurrency}`} />
+              <TextInput testID="expense-amount" autoFocus value={amountText} onChangeText={(text) => { setError(null); setAmount(text) }} onFocus={() => setAmountFocused(true)} onBlur={() => setAmountFocused(false)} placeholder={amountPlaceholder(expCurrency)} placeholderTextColor={T.placeholder} keyboardType="decimal-pad" inputMode="decimal" style={[k.big, noOutline, { width: amountWidth(amountText, amountPlaceholder(expCurrency), 54) }, amountFocused && k.bigFocus]} accessibilityLabel={`Amount in ${expCurrency}`} />
             </View>
-            <TextInput testID="expense-description" value={description} onChangeText={setDescription} maxLength={80} placeholder="What was it for?" placeholderTextColor="#ffffff59" style={[k.desc, noOutline]} accessibilityLabel="Description" />
+            <TextInput testID="expense-description" value={description} onChangeText={setDescription} maxLength={80} placeholder="What was it for?" placeholderTextColor={T.placeholder} style={[k.desc, noOutline]} accessibilityLabel="Description" />
             <View style={k.pick}>
               <Pressable style={k.dp} onPress={() => setPickPayer((v) => !v)} accessibilityRole="button" testID="payer-chip"><Text style={k.dpText}>Paid by <Text style={k.dpB}>{nameOf(payerId)} ▾</Text></Text></Pressable>
               <DateChip value={date} today={today} onChange={setDate} style={k.dp} activeStyle={k.dpRing} textStyle={k.dpText} boldStyle={k.dpB} testID="date-chip" open={pickDate} onOpenChange={setPickDate} />
@@ -913,7 +982,7 @@ export function AddSheet({ members, youId, currency, groupName, initial, fetchRa
                   <>
                     <View style={k.fxLine}>
                       <Text style={k.fxSub}>1 {expCurrency} =</Text>
-                      <TextInput testID="fx-rate-input" value={manualText ?? ''} onChangeText={setManualText} keyboardType="decimal-pad" inputMode="decimal" autoFocus placeholder="0.0000" placeholderTextColor="#ffffff59" style={[k.fxInput, noOutline]} accessibilityLabel={`Exchange rate, ${currency} per 1 ${expCurrency}`} />
+                      <TextInput testID="fx-rate-input" value={manualText ?? ''} onChangeText={setManualText} keyboardType="decimal-pad" inputMode="decimal" autoFocus placeholder="0.0000" placeholderTextColor={T.placeholder} style={[k.fxInput, noOutline]} accessibilityLabel={`Exchange rate, ${currency} per 1 ${expCurrency}`} />
                       <Text style={k.fxSub}>{currency}</Text>
                     </View>
                     <View style={k.fxLine}>
@@ -929,7 +998,7 @@ export function AddSheet({ members, youId, currency, groupName, initial, fetchRa
               <View style={k.payerList}>
                 {members.map((m) => (
                   <Pressable key={m.id} style={[k.dp, m.id === payerId && k.dpOn]} onPress={() => { setPayer(m.id); setPickPayer(false) }} accessibilityRole="button" accessibilityState={{ selected: m.id === payerId }} testID={`payer-${m.id}`}>
-                    <Text style={[k.dpText, m.id === payerId && { color: T.ink }]}>{nameOf(m.id)}</Text>
+                    <Text style={[k.dpText, m.id === payerId && { color: T.onTeal }]}>{nameOf(m.id)}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -1024,13 +1093,13 @@ export function AddSheet({ members, youId, currency, groupName, initial, fetchRa
             </View>
             {draft.method === 'adjust' && <Text style={k.inkHint}>Adjustments come off the top; the rest is split equally.</Text>}
             <View style={[k.val, narrow && k.valNarrow, bar.tone === 'ok' ? k.valOk : bar.tone === 'bad' ? k.valBad : k.valIdle]} accessibilityLiveRegion="polite" testID="validation-bar">
-              <Text style={[k.valText, bar.tone === 'ok' ? { color: T.ok } : bar.tone === 'bad' ? { color: T.bad } : { color: '#b9c9c1' }, narrow && k.valTextNarrow]} numberOfLines={narrow ? 1 : undefined}>{alone ? 'Invite someone to split with' : bar.left}</Text>
+              <Text style={[k.valText, bar.tone === 'ok' ? { color: T.ok } : bar.tone === 'bad' ? { color: T.bad } : { color: T.muted }, narrow && k.valTextNarrow]} numberOfLines={narrow ? 1 : undefined}>{alone ? 'Invite someone to split with' : bar.left}</Text>
               {alone ? <Text style={[k.valText, k.valRight]} /> : narrow && bar.tone === 'ok' ? (
                 // Under 360px show a bare ✓; the accessible name is the visually-hidden "Adds up" via role=img + aria-label (NA-56/57).
                 // A clipped text node was tried and broke the one-line bar layout check (scrollWidth > clientWidth).
                 <Text style={[k.valText, k.valRight, { color: T.ok }, k.valTextNarrow]} numberOfLines={1} accessibilityRole="image" accessibilityLabel="Adds up">✓</Text>
               ) : (
-                <Text style={[k.valText, k.valRight, bar.tone === 'ok' ? { color: T.ok } : bar.tone === 'bad' ? { color: T.bad } : { color: '#b9c9c1' }, narrow && k.valTextNarrow]} numberOfLines={narrow ? 1 : undefined} accessibilityLabel={bar.right.replace(/^✓ /, '')}>{bar.right}</Text>
+                <Text style={[k.valText, k.valRight, bar.tone === 'ok' ? { color: T.ok } : bar.tone === 'bad' ? { color: T.bad } : { color: T.muted }, narrow && k.valTextNarrow]} numberOfLines={narrow ? 1 : undefined} accessibilityLabel={bar.right.replace(/^✓ /, '')}>{bar.right}</Text>
               )}
             </View>
             {error && <Text style={k.inkError} testID="sheet-error">{error}</Text>}
@@ -1230,7 +1299,7 @@ export function SettleScreen({ detail, busyKey, youPay, onBack, onRecord, onUndo
   const canPay = !!onPayLink && youArePayer && !amountError && minor > 0
   const payRows = canPay && current ? payRowsFor(payee?.pay, minor, detail.currency, detail.group.name) : null
   const nudge = !!onAddPayNames && youGetPaid && !(youPay && Object.keys(youPay).length > 0)
-  const label = (s: Settlement) => `${s.fromId === detail.yourParticipantId ? 'You' : s.fromName} paid ${s.toId === detail.yourParticipantId ? 'You' : s.toName}`
+  const label = (s: Settlement) => `${s.fromId === detail.yourParticipantId ? 'You' : s.fromName} paid ${s.toId === detail.yourParticipantId ? 'you' : s.toName}`
   return (
     <>
       <View style={k.top}>
@@ -1245,7 +1314,7 @@ export function SettleScreen({ detail, busyKey, youPay, onBack, onRecord, onUndo
             <Text style={k.pairArrow} accessible={false}>→</Text>
             <Avatar name={name(current.toId)} index={1} size={46} />
           </View>
-          <Text style={k.t}>{name(current.fromId)} {current.fromId === detail.yourParticipantId ? 'pay' : 'paid'} {name(current.toId)}</Text>
+          <Text style={k.t}>{current.fromId === detail.yourParticipantId ? 'You pay' : `${name(current.fromId)} pays`} {current.toId === detail.yourParticipantId ? 'you' : name(current.toId)}</Text>
           <View style={k.settleAmtRow}>
             <Text style={k.settleC}>{symbolOf(detail.currency)}</Text>
             <SelectInput testID="settle-amount" value={heroText} onChangeText={setAmountText} onFocus={() => setHeroFocused(true)} onBlur={() => setHeroFocused(false)} keyboardType="decimal-pad" inputMode="decimal" style={[k.settleAmt, noOutline, { width: heroWidth }]} accessibilityLabel="Amount to record" />
@@ -1261,7 +1330,6 @@ export function SettleScreen({ detail, busyKey, youPay, onBack, onRecord, onUndo
           <PayRowsSection payeeName={name(current.toId)} pay={payRows} onOpen={(row) => onPayLink?.(row, { ...current, minor })} />
         </>
       )}
-      <SimplifyCard detail={detail} />
       {nudge && <PayNudge onAdd={() => onAddPayNames?.()} />}
       <View style={k.notice} testID="no-money-notice"><Text style={k.noticeText}>{
         payRows && !payRows.nothing ? 'Divvy doesn’t move money. These buttons open the other app; you pay there, then come back and record it.'
@@ -1288,6 +1356,7 @@ export function SettleScreen({ detail, busyKey, youPay, onBack, onRecord, onUndo
           <Text style={[k.btnText, payRows && !(busy || !!amountError || minor <= 0) && { color: T.teal }]}>{busyKey === keyOf(current) ? 'Recording…' : `${payRows ? 'I paid another way · ' : ''}Record ${formatMoney(minor, detail.currency)}`}</Text>
         </Pressable>
       )}
+      <SimplifyCard detail={detail} startCollapsed />
       {detail.settlements.length > 0 && (
         <>
           <Eyebrow>Recorded payments</Eyebrow>
@@ -1338,26 +1407,33 @@ export function PasteCard({ show, value, onChange, onOpen, onToggle }: { show: b
   )
 }
 
-const k = StyleSheet.create({
+function makeK(T: Ui) { return StyleSheet.create({
   flex1: { flex: 1 },
   grow: { flex: 1, minWidth: 0 },
-  top: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 8, paddingBottom: 8 },
+  top: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 8, paddingBottom: 8 },
+  groupTop: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 8, paddingBottom: 8, marginHorizontal: -8 },
   topTitle: { fontSize: 17, fontWeight: '900', color: T.ink },
-  h1: { fontSize: 30, fontWeight: '900', letterSpacing: -1, color: T.ink },
+  h1: { fontSize: 26, fontWeight: '800', letterSpacing: -0.5, color: T.ink },
+  brandMark: { fontSize: 12, color: T.teal, fontWeight: '700', letterSpacing: 1.2, textTransform: 'uppercase' },
   h1c: { fontSize: 28, fontWeight: '900', letterSpacing: -0.8, color: T.ink, textAlign: 'center' },
-  ib: { width: 44, height: 44, borderRadius: 22, backgroundColor: T.card, borderWidth: 1, borderColor: T.line, alignItems: 'center', justifyContent: 'center' },
+  ib: { width: 44, height: 44, flexShrink: 0, borderRadius: 14, backgroundColor: T.card, borderWidth: 1, borderColor: T.line, alignItems: 'center', justifyContent: 'center' },
+  ibCompact: { width: 40, height: 44, borderRadius: 13 },
   ibText: { fontSize: 20, lineHeight: 24, fontWeight: '800', color: T.ink, textAlign: 'center', textAlignVertical: 'center', includeFontPadding: false },
-  card: { backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 22, paddingHorizontal: 16, paddingVertical: 14, shadowColor: '#12201a', shadowOpacity: 0.04, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 1 },
-  hero: { backgroundColor: T.teal, borderRadius: 28, paddingVertical: 22, paddingHorizontal: 22 },
-  heroK: { color: '#ffffff', fontSize: 12, fontWeight: '800', letterSpacing: 1.1, textTransform: 'uppercase' },
-  heroV: { color: 'white', fontSize: 40, fontWeight: '900', letterSpacing: -1.6, marginVertical: 6 },
-  heroS: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
-  heroNote: { color: '#ffffff', fontSize: 12, fontWeight: '600', marginTop: 6 },
+  card: { backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 14 },
+  hero: { backgroundColor: T.hero, borderRadius: 24, paddingVertical: 20, paddingHorizontal: 20, borderWidth: 1, borderColor: T.glow },
+  heroK: { color: T.heroMuted, fontSize: 12, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase' },
+  heroV: { color: T.heroInk, fontSize: 38, fontWeight: '800', letterSpacing: -1.2, marginVertical: 6, fontVariant: ['tabular-nums'] },
+  heroS: { color: T.heroInk, fontSize: 14, fontWeight: '600' },
+  heroNote: { color: T.heroMuted, fontSize: 12, fontWeight: '600', marginTop: 6 },
+  heroSplit: { flexDirection: 'row', gap: 10, marginTop: 16, paddingTop: 14, borderTopWidth: 1, borderTopColor: T.line },
+  heroCol: { flex: 1 },
+  pill: { alignSelf: 'flex-start', marginTop: 8, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999 },
+  pillText: { fontSize: 13, fontWeight: '700' },
   eye: { fontSize: 12, fontWeight: '800', letterSpacing: 1.1, textTransform: 'uppercase', color: T.muted, marginTop: 20, marginBottom: 8, marginHorizontal: 4 },
   date: { fontSize: 12, fontWeight: '800', color: T.muted, letterSpacing: 0.7, textTransform: 'uppercase', marginTop: 16, marginBottom: 6, marginHorizontal: 4 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
   groupRow: { borderRadius: 12 },
-  rowLine: { borderTopWidth: 1, borderTopColor: '#eef2ee' },
+  rowLine: { borderTopWidth: 1, borderTopColor: T.line },
   groupIcon: { width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   groupEmoji: { fontSize: 22 },
   groupEmojiSm: { fontSize: 18 },
@@ -1367,7 +1443,7 @@ const k = StyleSheet.create({
   amt: { fontSize: 16, fontWeight: '800', color: T.ink, textAlign: 'right' },
   sm: { fontSize: 12, fontWeight: '700', color: T.muted },
   rowWas: { fontSize: 12, fontWeight: '600', color: T.hint, fontVariant: ['tabular-nums'], marginTop: 2 },
-  pos: { color: T.teal },
+  pos: { color: T.ok },
   neg: { color: T.red },
   zero: { color: T.hint },
   dashed: { marginTop: 14, borderWidth: 1.5, borderStyle: 'dashed', borderColor: T.mint, borderRadius: 20, paddingVertical: 16, alignItems: 'center', gap: 2 },
@@ -1382,12 +1458,12 @@ const k = StyleSheet.create({
   chipOn: { backgroundColor: T.ink, borderColor: T.ink },
   chipText: { fontWeight: '800', fontSize: 14, color: T.ink },
   chipTextOn: { color: 'white' },
-  btn: { backgroundColor: T.teal, borderRadius: 16, paddingVertical: 16, paddingHorizontal: 16, alignItems: 'center', alignSelf: 'stretch' },
-  btnText: { color: 'white', fontWeight: '800', fontSize: 17 },
-  btnOff: { backgroundColor: '#c9d3ce' },
+  btn: { backgroundColor: T.cta, borderRadius: 16, minHeight: 52, paddingVertical: 16, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch' },
+  btnText: { color: T.onTeal, fontWeight: '800', fontSize: 16 },
+  btnOff: { backgroundColor: T.elevated },
   btnRed: { backgroundColor: T.red },
-  ghost: { backgroundColor: T.card, borderWidth: 1.5, borderColor: T.mint },
-  lightSheet: { backgroundColor: T.bg, borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 18, paddingBottom: 28, gap: 10, maxHeight: '92%' },
+  ghost: { backgroundColor: T.card, borderWidth: 1.5, borderColor: T.glow },
+  lightSheet: { backgroundColor: T.bg, borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 18, paddingBottom: 28, gap: 10, maxHeight: '92%', borderWidth: 1, borderColor: T.line },
   sheetScroll: { flexShrink: 1 },
   sheetScrollBody: { gap: 10, flexGrow: 1 },
   sheetWeb: { width: '100%', maxWidth: 480, alignSelf: 'center' },
@@ -1404,16 +1480,17 @@ const k = StyleSheet.create({
   error: { color: T.red, fontWeight: '600' },
   check: { width: 20, color: T.teal, fontWeight: '900', fontSize: 16 },
   edit: { fontSize: 18, color: T.muted },
-  titleChip: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14 },
-  titleChipText: { fontWeight: '900', fontSize: 15, color: T.ink, flexShrink: 1 },
+  titleChip: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 8 },
+  titleChipText: { fontWeight: '900', fontSize: 15, color: T.ink, flexShrink: 1, flexGrow: 1 },
   caret: { color: T.muted, fontSize: 12 },
   payText: { fontWeight: '800', fontSize: 15, color: T.ink },
   arrow: { color: T.hint },
   expIcon: { width: 42, height: 42, borderRadius: 14, backgroundColor: T.soft, borderWidth: 1, borderColor: T.mint, alignItems: 'center', justifyContent: 'center' },
   link: { color: T.ink, fontSize: 14, marginTop: 6 },
-  fab: { position: 'absolute', right: 18, bottom: 18, backgroundColor: T.teal, borderRadius: 22, paddingVertical: 17, paddingHorizontal: 22, shadowColor: T.teal, shadowOpacity: 0.35, shadowRadius: 12, shadowOffset: { width: 0, height: 8 }, elevation: 6 },
-  fabText: { color: 'white', fontWeight: '900', fontSize: 17 },
-  tabBar: { flexDirection: 'row', justifyContent: 'space-around', backgroundColor: T.card, borderTopWidth: 1, borderTopColor: T.line, paddingTop: 8, paddingBottom: 14 },
+  fab: { position: 'absolute', right: 18, bottom: 108, backgroundColor: T.cta, borderRadius: 16, minHeight: 52, paddingVertical: 14, paddingHorizontal: 20, justifyContent: 'center' },
+  fabText: { color: T.onTeal, fontWeight: '800', fontSize: 16 },
+  tabDockWrap: { position: 'absolute', left: 18, right: 18, bottom: 0, paddingTop: 8, zIndex: 20 },
+  tabBar: { flexDirection: 'row', justifyContent: 'space-around', backgroundColor: T.dock, borderWidth: 1, borderColor: T.glow, borderRadius: 24, padding: 6, minHeight: 64, overflow: 'hidden' },
   feedCard: { backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 20, overflow: 'hidden' },
   feedRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, minHeight: ROW_MIN, paddingVertical: 12, paddingHorizontal: 16 },
   feedTile: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
@@ -1433,9 +1510,9 @@ const k = StyleSheet.create({
   chipScroll: { marginHorizontal: -18, flexGrow: 0, marginTop: 8, marginBottom: 2 },
   chipRow: { paddingHorizontal: 18, gap: 8, alignItems: 'center' },
   filterChip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: T.card, borderWidth: 1, borderColor: T.line, maxWidth: 220 },
-  filterChipOn: { backgroundColor: T.teal, borderColor: T.teal },
+  filterChipOn: { backgroundColor: T.cta, borderColor: T.cta },
   filterChipText: { fontSize: 14, fontWeight: '800', color: T.ink, flexShrink: 1 },
-  filterChipTextOn: { color: 'white' },
+  filterChipTextOn: { color: T.onTeal },
   sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 20, marginBottom: 8, marginHorizontal: 4 },
   sectionName: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 },
   sectionTitle: { fontSize: 18, fontWeight: '900', color: T.ink, letterSpacing: -0.3, flexShrink: 1 },
@@ -1450,25 +1527,27 @@ const k = StyleSheet.create({
   feedMsgIcon: { width: 68, height: 68, borderRadius: 22, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   feedMsgTitle: { fontSize: 20, fontWeight: '900', color: T.ink, marginTop: 16, textAlign: 'center' },
   feedMsgBody: { fontSize: 14.5, color: T.body, fontWeight: '500', marginTop: 6, textAlign: 'center', lineHeight: 21 },
-  tabItem: { alignItems: 'center', paddingHorizontal: 24, paddingVertical: 2 },
+  tabItem: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 52, borderRadius: 18, paddingVertical: 4 },
+  tabItemOn: { backgroundColor: T.name === 'dark' ? 'rgba(45, 212, 191, 0.16)' : 'rgba(15, 118, 110, 0.12)' },
   tabGlyph: { fontSize: 20, color: T.hint },
-  tabLabel: { fontSize: 11, fontWeight: '800', color: T.hint, marginTop: 2 },
+  tabLabel: { fontSize: 11, fontWeight: '700', color: T.hint, marginTop: 2 },
   tabOn: { color: T.teal },
   // ink sheet
-  ink: { height: '92%', backgroundColor: T.ink, borderTopLeftRadius: 28, borderTopRightRadius: 28, overflow: 'hidden' },
+  ink: { height: '92%', backgroundColor: T.bg, borderTopLeftRadius: 28, borderTopRightRadius: 28, overflow: 'hidden', borderWidth: 1, borderColor: T.glow },
   sheetHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 8, gap: 10 },
   sheetHeadBtn: { minHeight: 44, minWidth: 44, justifyContent: 'center', paddingHorizontal: 4 },
-  inkCancel: { color: '#b9c9c1', fontWeight: '700', fontSize: 16 },
-  inkTitle: { color: 'white', fontWeight: '900', fontSize: 16, flexShrink: 1 },
-  inkSave: { color: T.aqua, fontWeight: '900', fontSize: 16 },
-  inkSaveOff: { color: '#ffffff40' },
+  inkCancel: { color: T.muted, fontWeight: '700', fontSize: 16 },
+  inkTitle: { color: T.ink, fontWeight: '800', fontSize: 16, flexShrink: 1 },
+  inkSave: { color: T.teal, fontWeight: '800', fontSize: 16 },
+  inkSaveOff: { color: T.hint },
   bigRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 8, paddingHorizontal: 14 },
-  ccyPill: { backgroundColor: '#ffffff1c', borderWidth: 1, borderColor: '#ffffff2e', borderRadius: 999, paddingVertical: 10, paddingHorizontal: 14, marginRight: 8, minHeight: 44, justifyContent: 'center' },
-  ccyPillText: { color: '#ffffff', fontSize: 15, fontWeight: '900' },
-  ccyCaret: { color: T.ok, fontSize: 12 },
-  bigC: { color: '#7fa597', fontSize: 34, fontWeight: '900', marginRight: 3 },
-  big: { color: 'white', fontSize: 54, fontWeight: '900', letterSpacing: -2, flexShrink: 1, minWidth: 0, textAlign: 'left', padding: 0 },
-  desc: { marginHorizontal: 18, marginTop: 6, textAlign: 'center', fontSize: 17, fontWeight: '700', color: '#e6efe9', borderBottomWidth: 1, borderBottomColor: '#ffffff26', paddingTop: 8, paddingBottom: 12 },
+  ccyPill: { backgroundColor: T.elevated, borderWidth: 1, borderColor: T.line, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 14, marginRight: 8, minHeight: 44, justifyContent: 'center' },
+  ccyPillText: { color: T.teal, fontSize: 15, fontWeight: '800' },
+  ccyCaret: { color: T.teal, fontSize: 12 },
+  bigC: { color: T.muted, fontSize: 34, fontWeight: '800', marginRight: 3 },
+  big: { color: T.ink, fontSize: 38, fontWeight: '800', letterSpacing: -1.2, flexShrink: 1, minWidth: 0, textAlign: 'center', padding: 0, borderBottomWidth: 2, borderBottomColor: 'transparent' },
+  bigFocus: { borderBottomColor: T.teal },
+  desc: { marginHorizontal: 18, marginTop: 6, textAlign: 'center', fontSize: 16, fontWeight: '700', color: T.ink, borderBottomWidth: 1, borderBottomColor: T.line, paddingTop: 8, paddingBottom: 12 },
   cpBox: { backgroundColor: T.card, borderWidth: 1, borderColor: T.line, borderRadius: 14, padding: 8, gap: 4 },
   cpBoxDark: { backgroundColor: '#ffffff10', borderColor: '#ffffff22' },
   cpSearch: { borderWidth: 1, borderColor: T.line, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 12, color: T.ink, fontSize: 15 },
@@ -1494,34 +1573,34 @@ const k = StyleSheet.create({
   cpCode: { fontWeight: '800', fontSize: 14, color: T.ink, width: 44 },
   cpName: { flex: 1, fontSize: 14, color: T.muted },
   curRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: T.card, borderWidth: 1.5, borderColor: T.line, borderRadius: 12, padding: 14 },
-  fx: { marginHorizontal: 18, marginTop: 10, padding: 12, borderRadius: 14, backgroundColor: '#ffffff12', gap: 4 },
-  fxMain: { color: '#ffffff', fontSize: 17, fontWeight: '800' },
-  fxSub: { color: '#b9c9c1', fontSize: 13 },
-  fxBad: { backgroundColor: '#ff8a9422', borderWidth: 1, borderColor: '#ff8a9455' },
+  fx: { marginHorizontal: 18, marginTop: 10, padding: 12, borderRadius: 14, backgroundColor: T.elevated, gap: 4 },
+  fxMain: { color: T.ink, fontSize: 17, fontWeight: '800' },
+  fxSub: { color: T.muted, fontSize: 13 },
+  fxBad: { backgroundColor: T.oweBg, borderWidth: 1, borderColor: T.red },
   fxErr: { color: T.bad, fontSize: 14, lineHeight: 19, fontWeight: '700' },
   fxLine: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 32 },
   fxLink: { color: T.ok, fontWeight: '800', fontSize: 13, paddingVertical: 6 },
-  fxInput: { flex: 1, minWidth: 90, color: '#ffffff', fontSize: 16, fontWeight: '800', borderBottomWidth: 1, borderBottomColor: '#ffffff40', paddingVertical: 4 },
+  fxInput: { flex: 1, minWidth: 90, color: T.ink, fontSize: 16, fontWeight: '800', borderBottomWidth: 1, borderBottomColor: T.line, paddingVertical: 4 },
   convBox: { alignItems: 'center', gap: 2, marginTop: 2 },
   convMain: { fontSize: 16, fontWeight: '800', color: T.body },
   convArrow: { color: T.muted },
   pick: { flexDirection: 'row', gap: 8, paddingHorizontal: 18, paddingTop: 12, paddingBottom: 4, justifyContent: 'center', flexWrap: 'wrap' },
   payerList: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 18, paddingTop: 4, justifyContent: 'center' },
-  dp: { backgroundColor: '#ffffff14', borderWidth: 1, borderColor: '#ffffff22', borderRadius: 999, paddingVertical: 10, paddingHorizontal: 14, minHeight: 44, justifyContent: 'center' },
-  dpRing: { borderColor: T.ok, backgroundColor: '#2dd4bf1f' },
-  dpOn: { backgroundColor: T.ok, borderColor: T.ok },
-  dpText: { color: '#e6efe9', fontSize: 13, fontWeight: '800' },
-  dpB: { color: T.ok },
-  seg: { flexDirection: 'row', marginHorizontal: 14, marginTop: 12, backgroundColor: '#ffffff12', borderRadius: 14, padding: 4 },
-  segItem: { flex: 1, alignItems: 'center', paddingVertical: 9, borderRadius: 11 },
-  segOn: { backgroundColor: 'white' },
-  segText: { color: '#b9c9c1', fontSize: 12.5, fontWeight: '800' },
-  segTextOn: { color: T.ink },
-  ppl: { backgroundColor: 'white', marginHorizontal: 14, marginTop: 12, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 4 },
+  dp: { backgroundColor: T.elevated, borderWidth: 1, borderColor: T.line, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 14, minHeight: 44, justifyContent: 'center' },
+  dpRing: { borderColor: T.teal, backgroundColor: T.name === 'dark' ? 'rgba(45, 212, 191, 0.12)' : 'rgba(15, 118, 110, 0.10)' },
+  dpOn: { backgroundColor: T.cta, borderColor: T.cta },
+  dpText: { color: T.ink, fontSize: 13, fontWeight: '800' },
+  dpB: { color: T.teal },
+  seg: { flexDirection: 'row', marginHorizontal: 14, marginTop: 12, backgroundColor: T.card, borderRadius: 14, padding: 4, borderWidth: 1, borderColor: T.line },
+  segItem: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 44, paddingVertical: 9, borderRadius: 11 },
+  segOn: { backgroundColor: T.cta },
+  segText: { color: T.muted, fontSize: 12.5, fontWeight: '800' },
+  segTextOn: { color: T.onTeal },
+  ppl: { backgroundColor: T.card, marginHorizontal: 14, marginTop: 12, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 4, borderWidth: 1, borderColor: T.line },
   pRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
-  tog: { width: 28, height: 28, borderRadius: 9, backgroundColor: T.teal, alignItems: 'center', justifyContent: 'center' },
-  togOff: { backgroundColor: 'white', borderWidth: 2, borderColor: '#cbd5cf' },
-  togTick: { color: 'white', fontWeight: '900', fontSize: 15 },
+  tog: { width: 44, height: 44, borderRadius: 12, backgroundColor: T.cta, alignItems: 'center', justifyContent: 'center' },
+  togOff: { backgroundColor: T.elevated, borderWidth: 1, borderColor: T.line },
+  togTick: { color: T.onTeal, fontWeight: '900', fontSize: 15 },
   step: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   stepBtn: { width: 32, height: 32, borderRadius: 10, borderWidth: 1.5, borderColor: T.line, alignItems: 'center', justifyContent: 'center' },
   stepText: { fontWeight: '900', fontSize: 18, color: T.teal },
@@ -1535,32 +1614,32 @@ const k = StyleSheet.create({
   signText: { fontWeight: '900', fontSize: 18, color: T.teal },
   bar: { height: 8, borderRadius: 4, backgroundColor: '#eef2ee', overflow: 'hidden', marginTop: 6 },
   barFill: { height: '100%', backgroundColor: T.teal },
-  inkHint: { color: '#b9c9c1', fontSize: 12, marginHorizontal: 18, marginTop: 8 },
+  inkHint: { color: T.muted, fontSize: 12, marginHorizontal: 18, marginTop: 8 },
   val: { marginHorizontal: 14, marginTop: 10, borderRadius: 14, paddingVertical: 11, paddingHorizontal: 14, flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
-  valOk: { backgroundColor: '#8ee0c922' },
-  valBad: { backgroundColor: '#ff8a9433' },
-  valIdle: { backgroundColor: '#ffffff12' },
+  valOk: { backgroundColor: T.owedBg },
+  valBad: { backgroundColor: T.oweBg },
+  valIdle: { backgroundColor: T.elevated },
   valText: { fontWeight: '800', fontSize: 14, flexShrink: 1 },
   valRight: { textAlign: 'right', flexShrink: 0 },
   valNarrow: { paddingHorizontal: 10, gap: 6 },
   valTextNarrow: { fontSize: 13 },
   inkError: { color: T.bad, marginHorizontal: 18, marginTop: 8, fontWeight: '600' },
   foot: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 26 },
-  inkBtn: { backgroundColor: T.aqua, borderRadius: 16, paddingVertical: 16, alignItems: 'center' },
-  inkBtnOff: { backgroundColor: '#ffffff1f' },
-  inkBtnText: { color: T.ink, fontWeight: '850' as '800', fontSize: 17 },
-  inkBtnTextOff: { color: '#ffffff80' },
-  discardWrap: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 24 },
-  discard: { backgroundColor: '#1d3128', borderRadius: 20, padding: 20, gap: 4 },
-  discardTitle: { color: 'white', fontWeight: '900', fontSize: 20 },
-  discardCopy: { color: '#b9c9c1', fontSize: 14 },
-  discardBtn: { backgroundColor: '#ffffff14', marginTop: 8 },
+  inkBtn: { backgroundColor: T.cta, borderRadius: 16, minHeight: 52, paddingVertical: 16, alignItems: 'center', justifyContent: 'center' },
+  inkBtnOff: { backgroundColor: T.elevated },
+  inkBtnText: { color: T.onTeal, fontWeight: '800', fontSize: 16 },
+  inkBtnTextOff: { color: T.hint },
+  discardWrap: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: T.overlay, justifyContent: 'center', padding: 24 },
+  discard: { backgroundColor: T.elevated, borderRadius: 20, padding: 20, gap: 4, borderWidth: 1, borderColor: T.line },
+  discardTitle: { color: T.ink, fontWeight: '800', fontSize: 20 },
+  discardCopy: { color: T.muted, fontSize: 14 },
+  discardBtn: { backgroundColor: T.card, marginTop: 8 },
   // detail
   detailTitle: { fontSize: 22, fontWeight: '900', color: T.ink, textAlign: 'center' },
   detailAmt: { fontSize: 40, fontWeight: '900', letterSpacing: -1.5, color: T.ink },
   methodChip: { backgroundColor: T.soft, borderWidth: 1, borderColor: T.mint, borderRadius: 999, paddingVertical: 5, paddingHorizontal: 12, marginTop: 6 },
   methodChipText: { color: T.teal, fontWeight: '800', fontSize: 13 },
-  lent: { borderTopWidth: 1, borderTopColor: '#eef2ee', paddingTop: 10, paddingBottom: 2 },
+  lent: { borderTopWidth: 1, borderTopColor: T.line, paddingTop: 10, paddingBottom: 2 },
   lentText: { fontWeight: '900', fontSize: 15, textAlign: 'right' },
   histRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, paddingVertical: 10, width: '100%', maxWidth: '100%' },
   histText: { color: T.ink, fontWeight: '700', fontSize: 14, flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, ...(Platform.OS === 'web' ? ({ whiteSpace: 'normal', overflowWrap: 'anywhere' } as object) : null) },
@@ -1578,10 +1657,16 @@ const k = StyleSheet.create({
   noticeText: { color: T.amber, fontWeight: '700', fontSize: 13, lineHeight: 18 },
   undo: { borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12, borderWidth: 1, borderColor: T.mint, backgroundColor: T.soft },
   undoText: { color: T.teal, fontWeight: '800' },
-  snack: { position: 'absolute', left: 16, right: 16, bottom: 92, backgroundColor: T.ink, borderRadius: 14, paddingVertical: 14, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, shadowColor: '#000', shadowOpacity: 0.25, shadowRadius: 10, elevation: 8 },
+  snack: { position: 'absolute', left: 16, right: 16, bottom: 108, backgroundColor: T.hero, borderRadius: 14, paddingVertical: 14, paddingHorizontal: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, borderWidth: 1, borderColor: T.teal },
   snackWeb: { alignSelf: 'center', width: 'auto', maxWidth: 448 },
-  snackText: { color: 'white', fontWeight: '700', flexShrink: 1 },
+  snackText: { color: T.heroInk, fontWeight: '700', flexShrink: 1 },
   snackAction: { color: T.aqua, fontWeight: '900' },
   openLink: { color: T.teal, fontWeight: '800', textAlign: 'center' },
   pairDummy: {},
+}) }
+
+let k = makeK(T)
+registerThemeBinder((tokens) => {
+  Object.assign(T, uiFrom(tokens))
+  k = makeK(T)
 })

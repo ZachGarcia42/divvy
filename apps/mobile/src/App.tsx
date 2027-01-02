@@ -37,6 +37,8 @@ import {
 } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
+import { ThemeProvider, useTheme } from './theme/ThemeProvider'
+import { T } from './V2'
 import { inviteFromNext, invitePath, isToken, parseDeepLink, parseInvitePreview, PENDING_INVITE_KEY, tokenFromInput, type InvitePreview } from './links'
 import { SocialSignIn } from './SocialSignIn'
 import type { Expense, GroupDetail, Home, HomeGroup, Payment, PhotoInfo, Settlement } from './types'
@@ -115,17 +117,29 @@ const LAST_GROUP_KEY = 'divvy.lastGroup'
 /** On wide (desktop) web screens the app sits in a centered ~480px column; phones are unchanged. */
 export function App() {
   // Android 15+/Expo 54 draw edge to edge, so every screen sits inside SafeAreaProvider and pads its own top (and, without a
-  // tab bar, bottom) inset. The status bar is transparent with dark icons over the light screens.
-  const screens = <AppScreens />
+  // tab bar, bottom) inset. Status bar icons follow the chosen theme.
   return (
     <SafeAreaProvider>
-      <StatusBar style="dark" />
-      {Platform.OS !== 'web' ? screens : <View style={styles.webOuter}><View style={styles.webColumn}>{screens}</View></View>}
+      <ThemeProvider>
+        <ThemedShell />
+      </ThemeProvider>
     </SafeAreaProvider>
   )
 }
 
+function ThemedShell() {
+  const { name } = useTheme()
+  const screens = <AppScreens />
+  return (
+    <>
+      <StatusBar style={name === 'dark' ? 'light' : 'dark'} />
+      {Platform.OS !== 'web' ? screens : <View style={[styles.webOuter, { backgroundColor: T.bg }]}><View style={styles.webColumn}>{screens}</View></View>}
+    </>
+  )
+}
+
 function AppScreens() {
+  useTheme()
   const [token, setTokenState] = useState<string | null>(null)
   const [deletedToast, setDeletedToast] = useState(false)
   const [booting, setBooting] = useState(true)
@@ -222,7 +236,7 @@ function AppScreens() {
   }, [])
 
   if (booting && !token) {
-    return <SafeAreaView style={styles.screen} edges={ALL_EDGES}><View style={styles.signIn}><Text style={styles.brand} accessibilityRole="header">Divvy</Text></View></SafeAreaView>
+    return <SafeAreaView style={[styles.screen, { backgroundColor: T.bg }]} edges={ALL_EDGES}><View style={styles.signIn}><Text style={[styles.brand, { color: T.ink }]} accessibilityRole="header">Divvy</Text></View></SafeAreaView>
   }
   if (!token) {
     return (
@@ -306,12 +320,13 @@ function SignedIn({ onSessionExpired, ...props }: { token: string; inviteToken: 
 
 /** 1e: spinner, "Signing you in…", and the email under it when we know it. */
 function SigningIn({ email }: { email: string | null }) {
+  useTheme()
   return (
-    <SafeAreaView style={styles.screen} edges={ALL_EDGES}>
+    <SafeAreaView style={[styles.screen, { backgroundColor: T.bg }]} edges={ALL_EDGES}>
       <View style={[styles.signIn, styles.centerItems]} testID="verifying" accessibilityLiveRegion="polite">
-        <ActivityIndicator size="large" color="#0f766e" accessibilityLabel="Signing you in" />
-        <Text style={styles.verifyingTitle} accessibilityRole="header">Signing you in…</Text>
-        {email && <Text style={styles.muted}>{email}</Text>}
+        <ActivityIndicator size="large" color={T.teal} accessibilityLabel="Signing you in" />
+        <Text style={[styles.verifyingTitle, { color: T.ink }]} accessibilityRole="header">Signing you in…</Text>
+        {email && <Text style={[styles.muted, { color: T.muted }]}>{email}</Text>}
       </View>
     </SafeAreaView>
   )
@@ -330,6 +345,7 @@ function OfflineBox({ text }: { text: string }) {
 }
 
 function SignIn({ onToken, pendingInvite, onDismissInvite, linkFailure, onClearLinkFailure, verifying, deletedToast }: {
+
   onToken: (token: string) => void
   pendingInvite: string | null
   onDismissInvite: () => void
@@ -338,6 +354,7 @@ function SignIn({ onToken, pendingInvite, onDismissInvite, linkFailure, onClearL
   verifying: boolean
   deletedToast?: boolean
 }) {
+  useTheme()
   const [email, setEmail] = useState('')
   const [savedEmail, setSavedEmail] = useState<string | null>(null)
   const [sentTo, setSentTo] = useState<string | null>(null)
@@ -482,18 +499,19 @@ function SignIn({ onToken, pendingInvite, onDismissInvite, linkFailure, onClearL
   const shownError = error ?? providerError ?? (linkFailure?.kind === 'error' ? linkFailure.message : null)
   const offline = !!error && error.startsWith('Couldn’t send')
   return (
-    <SafeAreaView style={styles.screen} edges={ALL_EDGES}>
+    <SafeAreaView style={[styles.screen, { backgroundColor: T.bg }]} edges={ALL_EDGES}>
       <View style={styles.signIn}>
-        <Text style={styles.brand}>Divvy</Text>
+        <View style={styles.brandMark}><Text style={styles.brandMarkText}>÷</Text></View>
+        <Text style={[styles.brand, { color: T.ink }]}>Divvy</Text>
         {pendingInvite ? (
           <View style={styles.inviteNote} testID="pending-invite">
-            <Text style={styles.copy}>🔗  <Text style={styles.strong}>You opened a group link.</Text> Sign in and we’ll take you right to it.</Text>
+            <Text style={[styles.copy, { color: T.muted }]}>🔗  <Text style={styles.strong}>You opened a group link.</Text> Sign in and we’ll take you right to it.</Text>
             <Pressable testID="pending-invite-dismiss" onPress={onDismissInvite} accessibilityRole="button" accessibilityLabel="Dismiss the group invite" accessibilityState={{ disabled: false }}>
               <Text style={styles.signOut}>Dismiss</Text>
             </Pressable>
           </View>
         ) : (
-          <Text style={[styles.copy, styles.centerText]}>{!loadedProviders ? ' ' : providers.email ? 'Split trips and bills with friends. We’ll email you a link to sign in.' : 'Split trips and bills with friends.'}</Text>
+          <Text style={[styles.copy, styles.centerText, { color: T.muted }]}>{!loadedProviders ? ' ' : providers.email ? 'Split trips and bills with friends. We’ll email you a link to sign in.' : 'Split trips and bills with friends.'}</Text>
         )}
         {!loadedProviders && <View style={styles.providersPlaceholder} testID="sign-in-loading" accessibilityLabel="Loading sign-in options" />}
         {loadedProviders && <SocialSignIn
@@ -514,7 +532,7 @@ function SignIn({ onToken, pendingInvite, onDismissInvite, linkFailure, onClearL
           value={email}
           onChangeText={(text) => { setEmail(text); setError(null) }}
           placeholder="you@example.com"
-          placeholderTextColor="#5f6f67"
+          placeholderTextColor={T.hint}
           testID="sign-in-email"
         />
         {shownError && (offline
@@ -527,7 +545,7 @@ function SignIn({ onToken, pendingInvite, onDismissInvite, linkFailure, onClearL
         </>}
         {!providers.email && shownError && <Text style={styles.error} testID="sign-in-error" accessibilityLiveRegion="polite" accessibilityRole="alert">{shownError}</Text>}
         {sampleAvailable && (
-          <Pressable style={styles.secondary} accessibilityRole="button" accessibilityState={{ disabled: false }} onPress={async () => {
+          <Pressable style={[styles.secondary, { backgroundColor: T.card, borderColor: T.glow }]} accessibilityRole="button" accessibilityState={{ disabled: false }} onPress={async () => {
             try {
               const session = await call<{ token: string }>(null, '/api/dev/seed', { method: 'POST' })
               onToken(session.token)
@@ -536,7 +554,7 @@ function SignIn({ onToken, pendingInvite, onDismissInvite, linkFailure, onClearL
               else setError(sendErrorMessage(reason, Platform.OS))
             }
           }}>
-            <Text style={styles.secondaryText}>Open the sample apartment</Text>
+            <Text style={[styles.secondaryText, { color: T.teal }]}>Open the sample apartment</Text>
           </Pressable>
         )}
       </View>
@@ -683,6 +701,7 @@ function Ledger({
   onAccountDeleted: () => void
   participantId: string | null
 }) {
+  useTheme()
   const [home, setHome] = useState<Home | null>(null)
   const [groupId, setGroupId] = useState<string | null>(null)
   const [detail, setDetail] = useState<GroupDetail | null>(null)
@@ -770,16 +789,10 @@ function Ledger({
   // otherwise you land on Groups. If none show up yet (e.g. a just-linked Google account), look again shortly
   // and when the tab regains focus.
   const [homeAttempt, setHomeAttempt] = useState(0)
-  const sectionsFeed = useSections(token, screen === 'activity')
-  // The Activity tab's group chips: which group the feed is narrowed to (null = All, split into a section per group), and the sections opened with "Show more".
+  // The Activity tab's group chips: which group the feed is narrowed to (null = All, one chronological timeline).
   const [feedFilter, setFeedFilter] = useState<string | null>(null)
-  // The filter was set by a section's "See all" (not a chip): Back clears it and stays on Activity.
   const [seeAll, setSeeAll] = useState(false)
-  const [openSections, setOpenSections] = useState<Record<string, boolean>>({})
-  const sectionPages = useSectionPages(token, openSections, screen === 'activity' && feedFilter === null)
-  const allFeed = useMemo(() => ({ state: sectionsAsFeed(sectionsFeed.state), more: () => {}, retry: sectionsFeed.retry, retrySnack: sectionsFeed.retry }), [sectionsFeed.state])
-  const sections = useMemo(() => buildSections(sectionsFeed.state.sections, sectionPages.pages, openSections), [sectionsFeed.state.sections, sectionPages.pages, openSections])
-  const chips = useMemo(() => feedChips(home?.groups ?? [], sectionsFeed.state.sections.map((section) => section.group)), [home?.groups, sectionsFeed.state.sections])
+  const chips = useMemo(() => feedChips(home?.groups ?? [], []), [home?.groups])
   const chipFilter = activeChip(chips, feedFilter)
   const seeAllOn = seeAll && chipFilter !== null
   // The open add-expense sheet's own Back (it closes a picker or a receipt first, then asks before discarding typed text).
@@ -789,8 +802,7 @@ function Ledger({
   const [detailLayer, setDetailLayer] = useState(false)
   const chipFeed = useFeed(token, chipFilter, screen === 'activity' && chipFilter !== null)
   const groupFeed = useFeed(token, groupId, screen === 'groupActivity' && !!groupId)
-  // Only when the sections reply was unusable: the All view as one plain feed.
-  const flatFeed = useFeed(token, null, screen === 'activity' && chipFilter === null && sectionsFeed.state.flat === true)
+  const flatFeed = useFeed(token, null, screen === 'activity' && chipFilter === null)
   useEffect(() => {
     let cancelled = false
     Promise.all([call<Home>(token, '/api/home'), AsyncStorage.getItem(LAST_GROUP_KEY).catch(() => null)])
@@ -1455,8 +1467,7 @@ function Ledger({
   const showTabs = !join && (screen === 'groups' || screen === 'group' || screen === 'account' || screen === 'activity')
   const youId = participantId ?? detail?.yourParticipantId ?? null
   const feedScreen = screen === 'activity' || screen === 'groupActivity'
-  const flatAll = sectionsFeed.state.flat === true
-  const activeFeed = screen === 'groupActivity' ? groupFeed : chipFilter ? chipFeed : flatAll ? flatFeed : allFeed
+  const activeFeed = screen === 'groupActivity' ? groupFeed : chipFilter ? chipFeed : flatFeed
   const feedBar = feedScreen ? feedSnack(activeFeed.state) : null
   const openFeedEntry = (entry: FeedEntry) => {
     const target = feedTarget(entry)
@@ -1553,11 +1564,8 @@ function Ledger({
       onSignedOut()
     }} />
   } else if (screen === 'activity') {
-    body = <ActivityScreen feed={activeFeed.state} youId={youId} today={today} chips={chips} filter={chipFilter} sections={sections} flat={flatAll}
+    body = <ActivityScreen feed={activeFeed.state} youId={youId} today={today} chips={chips} filter={chipFilter} sections={[]} flat
       onFilter={(id) => { setFeedFilter(id); setSeeAll(false); scrollRef.current?.scrollTo({ y: 0, animated: false }) }}
-      onSeeAll={(id) => { setFeedFilter(id); setSeeAll(true); scrollRef.current?.scrollTo({ y: 0, animated: false }) }}
-      onSectionMore={(id) => { if (openSections[id]) sectionPages.more(id); else setOpenSections((current) => ({ ...current, [id]: true })) }}
-      onSectionLess={(id) => setOpenSections((current) => ({ ...current, [id]: false }))}
       onOpen={openFeedEntry} onMore={activeFeed.more} onRetry={activeFeed.retry} onEmptyAction={() => { if (chipFilter) openGroup(chipFilter); else goGroups() }} />
   } else if (screen === 'deleted' && deletedEntry) {
     body = <DeletedExpense entry={deletedEntry} youId={youId} timeText={timeText} busy={restoringDeleted} onBack={() => { if (!stepBack()) goGroups() }} onRestore={() => { void restoreDeleted(deletedEntry) }} />
@@ -1594,7 +1602,7 @@ function Ledger({
       <GroupView detail={detail} today={today}
         banner={welcome && welcome.groupId === detail.group.id ? (
           <View style={[styles.inviteNote, { marginTop: 8 }]} testID="joined-banner" accessibilityLiveRegion="polite">
-            <Text style={styles.copy}>🎉  <Text style={styles.strong}>{welcome.text}</Text>. Add an expense below or share the group link.</Text>
+            <Text style={[styles.copy, { color: T.muted }]}>🎉  <Text style={styles.strong}>{welcome.text}</Text>. Add an expense below or share the group link.</Text>
             <Pressable onPress={() => setWelcome(null)} accessibilityRole="button" accessibilityLabel="Dismiss"><Text style={styles.signOut}>Dismiss</Text></Pressable>
           </View>
         ) : undefined}
@@ -1606,7 +1614,7 @@ function Ledger({
   }
 
   return (
-    <SafeAreaView style={styles.screen} edges={showTabs ? TOP_EDGES : ALL_EDGES}>
+    <SafeAreaView style={[styles.screen, { backgroundColor: T.bg }]} edges={showTabs ? TOP_EDGES : ALL_EDGES}>
       <View style={styles.flex}>
         <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" contentContainerStyle={v2scroll} style={styles.noSideways} horizontal={false} alwaysBounceHorizontal={false} showsHorizontalScrollIndicator={false}
           scrollEventThrottle={64} onScroll={(e) => onFeedScroll(e.nativeEvent.contentOffset.y)}
@@ -1617,10 +1625,9 @@ function Ledger({
             // A short list that does not fill the screen asks for the next page by itself.
             if (feedScreen && pendingY.current === null && shouldAutoLoad(activeFeed.state, h - scrollY.current - viewH.current)) activeFeed.more()
           }}
-          refreshControl={feedScreen && home ? <RefreshControl refreshing={activeFeed.state.loading && activeFeed.state.loaded} onRefresh={activeFeed.retry} tintColor="#0f766e" colors={['#0f766e']} /> : undefined}>
+          refreshControl={feedScreen && home ? <RefreshControl refreshing={activeFeed.state.loading && activeFeed.state.loaded} onRefresh={activeFeed.retry} tintColor={T.teal} colors={[T.teal]} /> : undefined}>
           {body}
         </ScrollView>
-        {!join && screen === 'group' && detail && groupId && <Fab onPress={() => setAdding({ edit: null })} />}
         <Snack text={snack?.text ?? feedBar?.text ?? null} action={snack ? snack.action : feedBar?.action} onAction={snack ? snack.run : activeFeed.retrySnack} />
       </View>
       {showTabs && <TabBar tab={tab} onTab={onTabPress} />}
@@ -1654,43 +1661,45 @@ function Ledger({
   )
 }
 
-const v2scroll = { padding: 18, paddingTop: contentTopGap(Platform.OS), paddingBottom: 156 }
+const v2scroll = { padding: 18, paddingTop: contentTopGap(Platform.OS), paddingBottom: 196 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  webOuter: { flex: 1, backgroundColor: '#f6f7f4', alignItems: 'center' },
+  webOuter: { flex: 1, backgroundColor: '#060B0E', alignItems: 'center' },
   webColumn: { flex: 1, width: '100%', maxWidth: 480 },
   providersPlaceholder: { minHeight: 44 },
-  screen: { flex: 1, backgroundColor: '#f6f7f4' },
+  screen: { flex: 1, backgroundColor: '#060B0E' },
   scroll: { padding: 16, gap: 12, paddingBottom: 40, maxWidth: '100%' },
   noSideways: { overflow: 'hidden' },
   signIn: { flex: 1, padding: 20, justifyContent: 'center', gap: 10, width: '100%', maxWidth: SIGN_IN_WIDTH + 40, alignSelf: 'center', alignItems: 'stretch' },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  wordmark: { fontSize: 22, fontWeight: '800', color: '#14221c' },
-  you: { flex: 1, textAlign: 'right', color: '#3d4741', fontSize: 16 },
-  signOut: { color: '#0f766e', fontWeight: '700' },
-  brand: { fontSize: 42, fontWeight: '800', color: '#14221c', marginBottom: 8, textAlign: 'center' },
-  copy: { color: '#3d4741', fontSize: 16, marginBottom: 8 },
+  wordmark: { fontSize: 22, fontWeight: '800', color: '#F0F7F6' },
+  you: { flex: 1, textAlign: 'right', color: '#9AB3B0', fontSize: 16 },
+  signOut: { color: '#2DD4BF', fontWeight: '700' },
+  brandMark: { width: 76, height: 76, borderRadius: 24, alignSelf: 'center', backgroundColor: '#2DD4BF', alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
+  brandMarkText: { color: '#041A18', fontSize: 34, fontWeight: '900' },
+  brand: { fontSize: 34, fontWeight: '900', color: '#F0F7F6', marginBottom: 8, textAlign: 'center', letterSpacing: -0.8 },
+  copy: { fontSize: 15, marginBottom: 8, textAlign: 'center', lineHeight: 22 },
   strip: { gap: 8, paddingVertical: 2 },
   pill: { borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14, backgroundColor: 'white', borderWidth: 1, borderColor: '#e4e8e2' },
   pillOn: { backgroundColor: '#0f766e', borderColor: '#0f766e' },
   pillText: { fontWeight: '700', color: '#5d6b63' },
   pillTextOn: { color: 'white' },
-  card: { backgroundColor: 'white', borderRadius: 24, padding: 18, borderWidth: 1, borderColor: '#e4e8e2', gap: 10 },
-  groupName: { fontSize: 28, fontWeight: '800', color: '#14221c' },
+  card: { backgroundColor: '#0D151A', borderRadius: 20, padding: 18, borderWidth: 1, borderColor: 'rgba(154, 179, 176, 0.14)', gap: 10 },
+  groupName: { fontSize: 28, fontWeight: '800', color: '#F0F7F6' },
   balance: { fontSize: 22, fontWeight: '800', color: '#0f766e' },
   amountRow: { flexDirection: 'row', alignItems: 'center', gap: 10, width: '100%' },
   // flex:1 + minWidth:0 lets the field shrink, so Add always fits (a 32 pt TextInput otherwise sizes to its content on web).
   amount: { flex: 1, minWidth: 0, flexShrink: 1, fontSize: 32, fontWeight: '800', color: '#14221c', paddingVertical: 4 },
   addButton: { flexShrink: 0 },
   description: { fontSize: 16, color: '#14221c', paddingVertical: 8 },
-  input: { backgroundColor: '#f6f7f4', borderRadius: 12, padding: 14, color: '#14221c' },
-  primary: { backgroundColor: '#0f766e', borderRadius: 999, paddingVertical: 12, paddingHorizontal: 16, alignItems: 'center' },
-  primaryText: { color: 'white', fontWeight: '700' },
-  secondary: { borderRadius: 999, paddingVertical: 10, paddingHorizontal: 14, alignItems: 'center', borderWidth: 1, borderColor: '#cfe3db', backgroundColor: '#f3faf7' },
-  secondaryText: { color: '#0f766e', fontWeight: '700' },
-  error: { color: '#8d2f39' },
-  muted: { color: '#5f6f67', fontSize: 14 },
+  input: { backgroundColor: '#132028', borderRadius: 12, padding: 14, color: '#F0F7F6', borderWidth: 1, borderColor: 'rgba(154, 179, 176, 0.14)' },
+  primary: { backgroundColor: '#2DD4BF', borderRadius: 16, minHeight: 52, paddingVertical: 14, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
+  primaryText: { color: '#041A18', fontWeight: '800' },
+  secondary: { borderRadius: 16, minHeight: 52, paddingVertical: 12, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(45, 212, 191, 0.32)', backgroundColor: '#0D151A' },
+  secondaryText: { color: '#2DD4BF', fontWeight: '700' },
+  error: { color: '#FB7185' },
+  muted: { color: '#9AB3B0', fontSize: 14 },
   section: { marginTop: 8, fontSize: 13, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase', color: '#5f6f67' },
   line: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: '#eef2ee' },
   lineCopy: { flex: 1, gap: 2 },
@@ -1705,9 +1714,9 @@ const styles = StyleSheet.create({
   shareInput: { width: 110, fontSize: 18, fontWeight: '700', color: '#14221c', textAlign: 'right' },
   link: { color: '#14221c', fontSize: 14, flexShrink: 1 },
   rowActions: { flexDirection: 'row', gap: 8 },
-  strong: { fontWeight: '800', color: '#14221c' },
-  inviteNote: { borderRadius: 12, borderWidth: 1, borderColor: '#cfe3db', backgroundColor: '#f3faf7', padding: 12, gap: 4 },
-  inputBad: { borderWidth: 1.5, borderColor: '#8d2f39', backgroundColor: '#fbeef0' },
+  strong: { fontWeight: '800', color: '#F0F7F6' },
+  inviteNote: { borderRadius: 12, borderWidth: 1, borderColor: 'rgba(45, 212, 191, 0.32)', backgroundColor: '#09292A', padding: 12, gap: 4 },
+  inputBad: { borderWidth: 1.5, borderColor: '#FB7185', backgroundColor: 'rgba(251, 113, 133, 0.13)' },
   disabled: { opacity: 0.5 },
   centerText: { textAlign: 'center' },
   chip: { flexShrink: 1, minWidth: 0, maxWidth: 220, flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 999, borderWidth: 1, borderColor: '#e4e8e2', backgroundColor: 'white', paddingVertical: 4, paddingLeft: 4, paddingRight: 10 },
@@ -1716,9 +1725,9 @@ const styles = StyleSheet.create({
   chipText: { color: '#14221c', fontWeight: '700', maxWidth: 160, flexShrink: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } as object,
   spacer: { flex: 1 },
   centerItems: { alignItems: 'center', gap: 12 },
-  verifyingTitle: { fontSize: 22, fontWeight: '800', color: '#14221c' },
-  offlineBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, borderRadius: 12, borderWidth: 1, borderColor: '#f1c9cf', backgroundColor: '#fbeef0', padding: 12 },
-  offlineIcon: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#8d2f39', alignItems: 'center', justifyContent: 'center' },
-  offlineIconText: { color: 'white', fontWeight: '800' },
-  offlineText: { flex: 1, color: '#8d2f39' },
+  verifyingTitle: { fontSize: 22, fontWeight: '800', color: '#F0F7F6' },
+  offlineBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(251, 113, 133, 0.4)', backgroundColor: 'rgba(251, 113, 133, 0.13)', padding: 12 },
+  offlineIcon: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#FB7185', alignItems: 'center', justifyContent: 'center' },
+  offlineIconText: { color: '#1B070B', fontWeight: '800' },
+  offlineText: { flex: 1, color: '#FB7185' },
 })

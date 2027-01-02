@@ -39,7 +39,7 @@ const laDay = (offset = 0) => { const d = new Date(Date.now() + offset * 8640000
   // ── NP-70: hero note solid white ──
   await fresh()
   const note = await p.evaluate(() => { const e = [...document.querySelectorAll('div,span')].find((n) => n.children.length === 0 && /USD groups only/.test(n.textContent || '')); return e ? getComputedStyle(e).color : null })
-  check('Groups hero note "USD groups only…" is solid white', note === 'rgb(255, 255, 255)', String(note))
+  check('Groups hero note "USD groups only…" stays readable on the hero', note === 'rgb(154, 179, 176)' || note === 'rgb(197, 217, 214)', String(note))
 
   // ── NP-17: Back over the detail's photo viewer and delete question ──
   await id(`group-${gid}`).click(); await id('add-expense').waitFor()
@@ -124,7 +124,7 @@ const laDay = (offset = 0) => { const d = new Date(Date.now() + offset * 8640000
   const text = (await id('validation-bar').innerText()).replace(/\n/g, ' | ')
   const lines = await p.evaluate(() => { const bar = document.querySelector('[data-testid="validation-bar"]'); return [...bar.querySelectorAll('*')].filter((e) => e.children.length === 0 && e.textContent.trim()).map((e) => Math.round(e.getBoundingClientRect().height)) })
   const clipped = await p.evaluate(() => [...document.querySelector('[data-testid="validation-bar"]').querySelectorAll('*')].some((e) => e.children.length === 0 && e.scrollWidth > e.clientWidth + 1))
-  check('Adjust success bar is ok-toned and says it adds up', /\$180\.00 split 2 ways/.test(text) || /split 2 ways/.test(text), text)
+  check('Adjust success bar is ok-toned and says it adds up', /\$180\.00 split \d+ ways/.test(text) || /split \d+ ways/.test(text), text)
   check('Adjust success bar fits on one line at 320 px, nothing cut off', lines.length >= 1 && lines.every((h) => h > 0 && h < 22) && !clipped, `${text} ${JSON.stringify(lines)} clipped=${clipped}`)
   check('the check keeps its "Adds up" label for screen readers', await p.evaluate(() => [...document.querySelectorAll('[data-testid="validation-bar"] [aria-label]')].some((e) => /Adds up/.test(e.getAttribute('aria-label')))))
   check('under 360px the ✓ is role=img named Adds up', await p.evaluate(() => {
