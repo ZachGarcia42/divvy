@@ -18,6 +18,12 @@ export type Draft = {
    */
   percentCarry?: { total: number; bps: Record<string, number>; minors: Record<string, number> }
   /**
+   * The split behind tidy Shares `weights` that cannot reproduce it. While those weights are unchanged, the `source`
+   * weights are what is sent: the cents it was switched from (only at that `total`), or the oversized weights of a
+   * reopened split. A reopened split comes without its amount, so `total` is null and its weights hold at any amount.
+   */
+  sharesCarry?: { total: number | null; weights: Record<string, number>; source: Record<string, number> }
+  /**
    * Where a run of method switches started. While nothing was typed in the methods passed through (and the amount is the
    * same), switching back to `origin` restores exactly what was typed there instead of recomputing it.
    */
@@ -157,6 +163,9 @@ export function amountTooLarge(amountText: string, currency: string): boolean {
 
 function gcd(a: number, b: number): number { return b === 0 ? a : gcd(b, a % b) }
 
+/** The most shares the stepper gives one person. */
+const MAX_SHARES = 99
+
 /** Whole-number shares that reproduce `weights` (reduced; falls back to whole percents when that gets unwieldy). */
 export function sharesFromWeights(weights: number[]): number[] {
   const positive = weights.filter((w) => w > 0)
@@ -166,28 +175,45 @@ export function sharesFromWeights(weights: number[]): number[] {
   if (hi - lo <= 2) return weights.map((w) => (w > 0 ? 1 : 0))
   const g = positive.reduce(gcd)
   const reduced = weights.map((w) => w / g)
-  if (Math.max(...reduced) <= 100) return reduced
+  if (Math.max(...reduced) <= MAX_SHARES) return reduced
   const total = weights.reduce((a, b) => a + b, 0)
-  return weights.map((w) => (w > 0 ? Math.max(1, Math.round((w / total) * 100)) : 0))
+  return weights.map((w) => (w > 0 ? Math.min(MAX_SHARES, Math.max(1, Math.round((w / total) * 100))) : 0))
 }
 
 /**
- * Whole shares for the target: the tidy ones from `sharesFromWeights` when they reproduce the source cents, else the
- * cents themselves as weights (their sum is the total, so every share is exactly its own cents).
+ * Whole shares for the target: the tidy ones from `sharesFromWeights`. When they do not reproduce the source cents,
+ * those cents ride along in `sharesCarry`.
  */
-function sharesCarrying(weights: number[], memberIds: string[], known: Record<string, number> | null, total: number | null, payerId: string | null): Record<string, number> {
+function carryShares(next: Draft, weights: number[], memberIds: string[], known: Record<string, number> | null, total: number | null, payerId: string | null) {
   const tidy = sharesFromWeights(weights)
-  const asDraft = Object.fromEntries(memberIds.map((id, i) => [id, tidy[i]!]))
-  if (!known || total === null) return asDraft
+  next.shares = Object.fromEntries(memberIds.map((id, i) => [id, tidy[i]!]))
+  delete next.sharesCarry
+  if (!known || total === null) return
   const parts = memberIds.map((id, i) => ({ participantId: id, weight: tidy[i]! })).filter((row) => row.weight > 0)
   try {
     const got = computeShares(total, { type: 'shares', parts }, undefined, { payerId })
     const same = memberIds.every((id) => (got.find((row) => row.participantId === id)?.minor ?? 0) === (known[id] ?? 0))
-    if (same) return asDraft
-  } catch { return asDraft }
+    if (same) return
+  } catch { return }
+  next.sharesCarry = { total, weights: { ...next.shares }, source: Object.fromEntries(memberIds.map((id) => [id, known[id] ?? 0])) }
+}
+
+/** A spec that computes to what `carry` holds: its weights as shares (cents as weights give back exactly those cents). */
+function carriedSharesSpec(carry: NonNullable<Draft['sharesCarry']>, memberIds: string[]): SplitSpec {
+  const parts = memberIds.map((id) => ({ participantId: id, weight: carry.source[id] ?? 0 })).filter((row) => row.weight > 0)
   // total * weight must stay a safe integer for the server's arithmetic.
-  if (total * total > Number.MAX_SAFE_INTEGER) return asDraft
-  return Object.fromEntries(memberIds.map((id) => [id, known[id] ?? 0]))
+  if (carry.total !== null && carry.total * carry.total > Number.MAX_SAFE_INTEGER) return { type: 'exact', amounts: parts.map((row) => ({ participantId: row.participantId, minor: row.weight })) }
+  return { type: 'shares', parts }
+}
+
+/** Stored weights beyond the stepper's range open as tidy ones, with the stored weights carried alongside. */
+function reopenShares(draft: Draft, memberIds: string[]) {
+  const stored = memberIds.map((id) => draft.shares[id] ?? 0)
+  if (!stored.some((w) => w > MAX_SHARES) || !stored.every((w) => Number.isInteger(w) && w >= 0)) return
+  const tidy = sharesFromWeights(stored)
+  const weights = Object.fromEntries(memberIds.map((id, i) => [id, tidy[i]!]))
+  draft.sharesCarry = { total: null, weights, source: draft.shares }
+  draft.shares = weights
 }
 
 /** The raw inputs of one method, as a comparable string. */
@@ -259,7 +285,12 @@ export function evaluate(draft: Draft, memberIds: string[], amountText: string, 
     if (sum === 0) return bad('0 shares', 'Give someone a share')
     if (total === null) return idle(`${plural(sum, 'share')}`)
     const per = Math.floor(total / sum)
-    return done({ type: 'shares', parts: parts.filter((row) => row.weight > 0) }, `${plural(sum, 'share')} · ${money(per)} per share`)
+    const left = `${plural(sum, 'share')} · ${money(per)} per share`
+    const carry = draft.sharesCarry
+    if (carry && (carry.total === null || carry.total === total) && parts.every((row) => row.weight === (carry.weights[row.participantId] ?? 0))) {
+      return done(carriedSharesSpec(carry, memberIds), left)
+    }
+    return done({ type: 'shares', parts: parts.filter((row) => row.weight > 0) }, left)
   }
   // adjust
   const parts: { participantId: string; minor: number }[] = []
@@ -331,7 +362,7 @@ export function switchMethod(draft: Draft, to: SplitMethod, memberIds: string[],
       } else delete next.percentCarry
     }
   } else if (to === 'shares') {
-    next.shares = sharesCarrying(weights, memberIds, known, total, payerId)
+    carryShares(next, weights, memberIds, known, total, payerId)
   } else {
     // adjust: an even split carries as all zeros; an uneven one as offsets from the even base, which reproduces it exactly.
     if (known && total !== null) {
@@ -360,7 +391,10 @@ export function draftFromSpec(spec: SplitSpec | null, memberIds: string[], curre
   if (spec.type === 'equal') draft.included = Object.fromEntries(memberIds.map((id) => [id, spec.participantIds.includes(id)]))
   else if (spec.type === 'exact') draft.exact = Object.fromEntries(memberIds.map((id) => { const row = spec.amounts.find((r) => r.participantId === id); return [id, row && row.minor ? majorString(row.minor, currency) : ''] }))
   else if (spec.type === 'percent') draft.percent = Object.fromEntries(memberIds.map((id) => { const row = spec.parts.find((r) => r.participantId === id); return [id, row && row.bps ? bpsText(row.bps) : ''] }))
-  else if (spec.type === 'shares') draft.shares = Object.fromEntries(memberIds.map((id) => [id, spec.parts.find((r) => r.participantId === id)?.weight ?? 0]))
+  else if (spec.type === 'shares') {
+    draft.shares = Object.fromEntries(memberIds.map((id) => [id, spec.parts.find((r) => r.participantId === id)?.weight ?? 0]))
+    reopenShares(draft, memberIds)
+  }
   else draft.adjust = Object.fromEntries(memberIds.map((id) => { const row = spec.parts.find((r) => r.participantId === id); return [id, row && row.minor ? `${row.minor > 0 ? '+' : '-'}${majorString(Math.abs(row.minor), currency)}` : ''] }))
   if (spec.type === 'percent' && spec.parts.length > 0 && spec.parts.every((r) => typeof r.minor === 'number')) {
     draft.percentCarry = {
