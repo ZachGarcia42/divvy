@@ -43,7 +43,49 @@ export function isFinalRate(requested: string, rateDate: string, fetchedAt: Date
   return now.getTime() - fetchedAt.getTime() < 6 * 3_600_000
 }
 
-export function createFxService(sql: Sql, options?: { now?: () => Date; fetch?: typeof fetch; baseUrl?: string; timeoutMs?: number }): FxService {
+type FxOptions = { now?: () => Date; fetch?: typeof fetch; baseUrl?: string; timeoutMs?: number }
+
+const UNSUPPORTED_TTL = 10 * 60_000
+const UNAVAILABLE_TTL = 10_000
+const MAX_FAILED = 1_000
+
+/**
+ * Concurrent asks for one rate share a single lookup, and a failed lookup is remembered briefly (10 minutes for an
+ * unsupported pair, 10 seconds for an outage) so repeated requests don't each go upstream.
+ */
+export function createFxService(sql: Sql, options?: FxOptions): FxService {
+  const now = options?.now ?? (() => new Date())
+  const inner = createStoredFxService(sql, options)
+  const pending = new Map<string, Promise<FxQuote>>()
+  const failed = new Map<string, { until: number; error: LedgerError }>()
+  return {
+    async quote(from, to, date) {
+      const key = `${from.toUpperCase()}:${to.toUpperCase()}:${date}`
+      const miss = failed.get(key)
+      if (miss) {
+        if (miss.until > now().getTime()) throw miss.error
+        failed.delete(key)
+      }
+      let running = pending.get(key)
+      if (!running) {
+        running = inner.quote(from, to, date)
+          .catch((error: unknown) => {
+            const ttl = error instanceof RateUnsupportedError ? UNSUPPORTED_TTL : error instanceof RateUnavailableError ? UNAVAILABLE_TTL : 0
+            if (ttl) {
+              if (failed.size >= MAX_FAILED) failed.delete(failed.keys().next().value!)
+              failed.set(key, { until: now().getTime() + ttl, error: error as LedgerError })
+            }
+            throw error
+          })
+          .finally(() => pending.delete(key))
+        pending.set(key, running)
+      }
+      return running
+    },
+  }
+}
+
+function createStoredFxService(sql: Sql, options?: FxOptions): FxService {
   const now = options?.now ?? (() => new Date())
   const doFetch: typeof fetch = (input, init) => (options?.fetch ?? fetch)(input, init)
   const baseUrl = (options?.baseUrl ?? process.env.FX_API_BASE ?? FX_BASE_URL).replace(/\/+$/, '')
