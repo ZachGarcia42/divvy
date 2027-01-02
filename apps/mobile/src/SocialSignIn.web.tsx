@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { appleWebConfig, appleWebError, appleWebName, nonceFromBytes, providerBody, providerErrorMessage, visibleButtons, type Providers } from './flows/providers'
 import { sha256Hex, SIGN_IN_WIDTH } from './flows/web'
+import { GoogleMark } from './GoogleMark'
 
 const GIS_SRC = 'https://accounts.google.com/gsi/client'
 const signInDoc = (globalThis as unknown as { document?: { getElementById(id: string): unknown; createElement(tag: string): { id: string; textContent: string }; head: { appendChild(node: unknown): void } } }).document
@@ -165,21 +166,31 @@ export function SocialSignIn({ providers, next, onSignIn, onError }: {
       {shown.apple && (
         <Pressable style={[styles.apple, !!busy && styles.disabled]} disabled={!!busy} onPress={signInWithApple} testID="sign-in-apple"
           accessibilityRole="button" accessibilityLabel="Sign in with Apple" accessibilityState={{ disabled: !!busy, busy: busy === 'apple' }}>
-          <Ionicons name="logo-apple" size={20} color="#090D10" />
+          <Ionicons name="logo-apple" size={20} color="#1F1F1F" />
           <Text style={styles.appleText}>{busy === 'apple' ? 'Signing in…' : 'Sign in with Apple'}</Text>
         </Pressable>
       )}
-      {shown.google && <View ref={host} style={styles.google} testID="sign-in-google" accessibilityLabel="Sign in with Google" />}
-      {busy === 'google' && <Text style={styles.busy}>Signing in…</Text>}
+      {shown.google && (
+        <View style={[styles.googleWrap, !!busy && styles.disabled]} pointerEvents={busy ? 'none' : 'auto'}>
+          {/* GIS still owns the click and nonce; the face only matches Apple’s size, type, radius, and padding. */}
+          <View ref={host} style={styles.googleHit} testID="sign-in-google" accessibilityLabel="Sign in with Google" />
+          <View pointerEvents="none" style={styles.googleFace} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <GoogleMark />
+            <Text style={styles.googleText}>{busy === 'google' ? 'Signing in…' : 'Sign in with Google'}</Text>
+          </View>
+        </View>
+      )}
     </View>
   )
 }
 
 const styles = StyleSheet.create({
   stack: { gap: 10, alignItems: 'center' },
-  apple: { minHeight: 52, height: 52, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', flexDirection: 'row', gap: 8, borderRadius: 16, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
-  appleText: { fontSize: 16, fontWeight: '700', color: '#090D10' },
+  apple: { minHeight: 52, height: 52, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', flexDirection: 'row', gap: 8, borderRadius: 16, borderWidth: 1, borderColor: '#747775', backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  appleText: { fontSize: 16, fontWeight: '700', color: '#1F1F1F' },
   disabled: { opacity: 0.5 },
-  google: { minHeight: 52, height: 52, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', alignItems: 'center', justifyContent: 'center' },
-  busy: { fontSize: 14, color: '#9AB3B0' },
+  googleWrap: { minHeight: 52, height: 52, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', position: 'relative' },
+  googleHit: { ...StyleSheet.absoluteFillObject, opacity: 0.02 },
+  googleFace: { ...StyleSheet.absoluteFillObject, flexDirection: 'row', gap: 8, borderRadius: 16, borderWidth: 1, borderColor: '#747775', backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  googleText: { fontSize: 16, fontWeight: '700', color: '#1F1F1F' },
 })
