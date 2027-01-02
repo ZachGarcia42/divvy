@@ -261,6 +261,20 @@ create index if not exists activity_group on activity(group_id, created_at);
 -- Activity feed paging: newest first within a group, ties broken by id (additive; no data changes).
 create index if not exists activity_feed on activity(group_id, created_at desc, id desc);
 
+-- Lookups the API runs on every request or write that had no index (additive; no data changes).
+create index if not exists settlements_group on settlements(group_id);
+create index if not exists notifications_user on notifications(user_id, created_at desc);
+create index if not exists notifications_group on notifications(group_id);
+create index if not exists comments_target on comments(group_id, target_id);
+create index if not exists recurrences_group on recurrences(group_id);
+create index if not exists expense_items_expense on expense_items(expense_id);
+create index if not exists expense_lines_participant on expense_lines(participant_id);
+create index if not exists sessions_user on sessions(user_id);
+create index if not exists invites_group on invites(group_id);
+create index if not exists invites_creator on invites(created_by_user_id, created_at);
+create index if not exists categories_group on categories(group_id);
+create index if not exists participants_claim_email on participants(lower(email)) where user_id is null;
+
 create table if not exists user_identities (
   provider text not null,
   sub text not null,
