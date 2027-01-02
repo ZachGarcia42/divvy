@@ -96,6 +96,7 @@ export type ExpenseLike = {
   createdAt?: string | null
   description: string
   settlementMinor: number
+  kind?: string
   splitMethod?: string
   payers: { participantId: string; name: string; minor: number }[]
   shares?: { participantId: string; name?: string; minor: number }[]
@@ -111,22 +112,29 @@ export const METHOD_PHRASE: Record<string, string> = {
 
 export function methodPhrase(method: string | undefined) { return METHOD_PHRASE[method ?? ''] ?? 'custom split' }
 
-/** What you paid minus your share: positive you lent, negative you borrowed. null when you are not in it. */
+const isRefund = (expense: ExpenseLike) => expense.kind === 'reimbursement'
+/** One person's net on an expense, signed as the ledger signs it: a refund is money coming back, so the signs flip. */
+const netOf = (expense: ExpenseLike, paid: number, share: number) => (isRefund(expense) ? share - paid : paid - share)
+
+/** What you paid minus your share (flipped for a refund): positive you lent, negative you borrowed. null when you are not in it. */
 export function yourPosition(expense: ExpenseLike, youId: string): { kind: 'lent' | 'borrowed' | 'none'; minor: number } {
   const paid = expense.payers.filter((p) => p.participantId === youId).reduce((a, p) => a + p.minor, 0)
   const share = (expense.shares ?? []).filter((s) => s.participantId === youId).reduce((a, s) => a + s.minor, 0)
   const involved = paid > 0 || (expense.shares ?? []).some((s) => s.participantId === youId)
   if (!involved) return { kind: 'none', minor: 0 }
-  const net = paid - share
+  const net = netOf(expense, paid, share)
   return net >= 0 ? { kind: 'lent', minor: net } : { kind: 'borrowed', minor: -net }
 }
 
 export function paidPhrase(expense: ExpenseLike, youId: string, currency: string) {
   const paying = expense.payers.filter((p) => p.minor > 0)
+  const refund = isRefund(expense)
+  const verb = refund ? 'received' : 'paid'
   const who = paying.length === 1
-    ? (paying[0]!.participantId === youId ? 'You paid' : `${paying[0]!.name} paid`)
-    : `${paying.map((p) => (p.participantId === youId ? 'You' : p.name)).join(', ')} paid`
-  return `${who} ${formatMoney(expense.settlementMinor, currency)}`
+    ? (paying[0]!.participantId === youId ? `You ${verb}` : `${paying[0]!.name} ${verb}`)
+    : `${paying.map((p) => (p.participantId === youId ? 'You' : p.name)).join(', ')} ${verb}`
+  const amount = formatMoney(expense.settlementMinor, currency)
+  return refund ? `${who} a ${amount} refund` : `${who} ${amount}`
 }
 
 /** The grey line under an expense's name in the group list. The original amount of a converted expense is not here: it sits under the amount (see originalText). */
@@ -153,7 +161,7 @@ export function groupByDate<T extends ExpenseLike>(expenses: T[], todayIso: stri
 
 export type DetailRow = { id: string; name: string; paid: number; share: number; net: number; note: string }
 
-/** Per-person breakdown for the expense detail: paid, share, and net (paid − share). `memberIds` are the group's members. */
+/** Per-person breakdown for the expense detail: paid, share, and net (paid − share, flipped for a refund). `memberIds` are the group's members. */
 export function breakdown(expense: ExpenseLike, nameOf: (id: string) => string, method: string, inputs: unknown, memberIds: string[] = []): DetailRow[] {
   const ids: string[] = []
   for (const row of [...expense.payers, ...(expense.shares ?? [])]) if (!ids.includes(row.participantId)) ids.push(row.participantId)
@@ -172,7 +180,7 @@ export function breakdown(expense: ExpenseLike, nameOf: (id: string) => string, 
     let note = ''
     if (method === 'shares' && weightOf.has(id)) note = `${weightOf.get(id)} share${weightOf.get(id) === 1 ? '' : 's'} of ${total}`
     if (method === 'percent' && weightOf.has(id)) note = `${(weightOf.get(id)! / 100).toString()}%`
-    return { id, name: nameOf(id), paid, share, net: paid - share, note }
+    return { id, name: nameOf(id), paid, share, net: netOf(expense, paid, share), note }
   })
 }
 
