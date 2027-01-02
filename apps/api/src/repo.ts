@@ -411,10 +411,7 @@ export class Repo {
   }
 
   private async wipeGroup(sql: Sql, groupId: string) {
-    const expenses = await sql.query<{ id: string }>(`select id from expenses where group_id = $1`, [groupId])
-    for (const expense of expenses) {
-      await sql.query(`delete from images where expense_id = $1`, [expense.id])
-    }
+    await sql.query(`delete from images where expense_id in (select id from expenses where group_id = $1)`, [groupId])
     await sql.query(`delete from expenses where group_id = $1`, [groupId])
     await sql.query(`delete from settlements where group_id = $1`, [groupId])
     await sql.query(`delete from comments where group_id = $1`, [groupId])
@@ -1613,16 +1610,26 @@ export class Repo {
       [actor.userId],
     )
     const out = []
+    // What rewriting a deleted person's name needs, read once per group however many rows mention it.
+    const scrubFor = async (groupId: string) => {
+      const members = await this.memberRows(groupId)
+      const deletedIds = new Set(members.filter((member) => member.deleted_at).map((member) => member.id))
+      if (!deletedIds.size) return null
+      const labels = new Map(this.labeledMembers(members).map((member) => [member.id, member.display_name]))
+      const currency = (await this.mustGroup(groupId)).settlement_currency
+      const settlements = await this.settlementParties(groupId)
+      return { labels, deletedIds, currency, settlements }
+    }
+    const scrubs = new Map<string, Awaited<ReturnType<typeof scrubFor>>>()
     for (const row of rows) {
       let title = String(row.title)
       let body = String(row.body)
       if (row.group_id) {
-        const members = await this.memberRows(String(row.group_id))
-        const deletedIds = new Set(members.filter((member) => member.deleted_at).map((member) => member.id))
-        if (deletedIds.size) {
-          const labels = new Map(this.labeledMembers(members).map((member) => [member.id, member.display_name]))
-          const currency = (await this.mustGroup(String(row.group_id))).settlement_currency
-          const settlements = await this.settlementParties(String(row.group_id))
+        const groupId = String(row.group_id)
+        if (!scrubs.has(groupId)) scrubs.set(groupId, await scrubFor(groupId))
+        const scrub = scrubs.get(groupId)
+        if (scrub) {
+          const { labels, deletedIds, currency, settlements } = scrub
           const next = rewriteNotificationSlots({ ...row, payload: withSettlementIds(row.payload, settlements) }, labels, deletedIds, currency)
           title = next.title
           body = next.body
@@ -1834,7 +1841,7 @@ export class Repo {
 
   async tickRecurrences() {
     const groups = await this.sql.query<{ id: string; timezone: string; settlement_currency: string }>(
-      `select id, timezone, settlement_currency from groups`,
+      `select id, timezone, settlement_currency from groups g where exists (select 1 from recurrences r where r.group_id = g.id and r.paused = false)`,
     )
     for (const group of groups) {
       let today = '1970-01-01'
@@ -2473,21 +2480,14 @@ export class Repo {
   }
 
   private async insertLines(sql: Sql, expenseId: string, prepared: { payers: { participantId: string; minor: number }[]; shares: { participantId: string; minor: number }[]; itemRows: { label: string; minor: number; participantIds: string[] }[] | null; extras: { taxMinor: number; tipMinor: number; discountMinor: number } }) {
-    for (const payer of prepared.payers) {
-      await sql.query(`insert into expense_lines (expense_id, participant_id, role, minor) values ($1,$2,'payer',$3)`, [expenseId, payer.participantId, payer.minor])
-    }
-    for (const share of prepared.shares) {
-      await sql.query(`insert into expense_lines (expense_id, participant_id, role, minor) values ($1,$2,'share',$3)`, [expenseId, share.participantId, share.minor])
-    }
+    await insertMany(sql, 'expense_lines (expense_id, participant_id, role, minor)', [
+      ...prepared.payers.map((payer) => [expenseId, payer.participantId, 'payer', payer.minor]),
+      ...prepared.shares.map((share) => [expenseId, share.participantId, 'share', share.minor]),
+    ])
     if (prepared.itemRows) {
-      for (let index = 0; index < prepared.itemRows.length; index += 1) {
-        const item = prepared.itemRows[index]!
-        const itemId = newId()
-        await sql.query(`insert into expense_items (id, expense_id, label, minor, position) values ($1,$2,$3,$4,$5)`, [itemId, expenseId, item.label, item.minor, index])
-        for (const participantId of item.participantIds) {
-          await sql.query(`insert into expense_item_people (item_id, participant_id) values ($1,$2)`, [itemId, participantId])
-        }
-      }
+      const items = prepared.itemRows.map((item, index) => ({ id: newId(), item, index }))
+      await insertMany(sql, 'expense_items (id, expense_id, label, minor, position)', items.map(({ id, item, index }) => [id, expenseId, item.label, item.minor, index]))
+      await insertMany(sql, 'expense_item_people (item_id, participant_id)', items.flatMap(({ id, item }) => item.participantIds.map((participantId) => [id, participantId])))
       await sql.query(
         `insert into expense_extras (expense_id, tax_minor, tip_minor, discount_minor) values ($1,$2,$3,$4)`,
         [expenseId, prepared.extras.taxMinor, prepared.extras.tipMinor, prepared.extras.discountMinor],
@@ -2850,13 +2850,10 @@ export class Repo {
        where m.group_id = $1 and m.removed_at is null and p.user_id is not null`,
       [groupId],
     )
-    for (const member of members) {
-      if (member.participant_id === actorParticipantId || member.muted || !member.user_id) continue
-      await this.sql.query(
-        `insert into notifications (id, user_id, kind, title, body, group_id, actor_participant_id, payload) values ($1,$2,'group',$3,$4,$5,$6,$7)`,
-        [newId(), member.user_id, title, body, groupId, actorParticipantId, JSON.stringify(payload)],
-      )
-    }
+    const stored = JSON.stringify(payload)
+    await insertMany(this.sql, 'notifications (id, user_id, kind, title, body, group_id, actor_participant_id, payload)', members
+      .filter((member) => member.participant_id !== actorParticipantId && !member.muted && member.user_id)
+      .map((member) => [newId(), member.user_id, 'group', title, body, groupId, actorParticipantId, stored]))
   }
 
   private async sendEmail(to: string, subject: string, body: string) {
@@ -3334,6 +3331,18 @@ function rewriteNotificationSlots(
     }
   }
   return { title: nextTitle, body: nextBody }
+}
+
+/** Inserts rows in as few statements as the parameter limit allows, keeping their order. */
+async function insertMany(sql: Sql, target: string, rows: unknown[][]) {
+  const width = rows[0]?.length ?? 0
+  if (!width) return
+  const perStatement = Math.floor(10_000 / width)
+  for (let start = 0; start < rows.length; start += perStatement) {
+    const chunk = rows.slice(start, start + perStatement)
+    const values = chunk.map((_, i) => `(${Array.from({ length: width }, (_, j) => `$${i * width + j + 1}`).join(',')})`).join(',')
+    await sql.query(`insert into ${target} values ${values}`, chunk.flat())
+  }
 }
 
 function isGroupInvite(invite: { kind: string | null }) {
