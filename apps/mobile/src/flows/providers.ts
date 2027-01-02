@@ -109,6 +109,9 @@ export function providerErrorMessage(provider: 'google' | 'apple', reason: unkno
   const code = codeOf(reason)
   if (code === 'RATE_LIMITED') return 'Too many tries. Wait a few minutes, then try again.'
   if (code === 'EMAIL_UNVERIFIED') return `Your ${label} email isn’t verified yet. Verify it with ${label}, then try again.`
+  // Neither of these goes away on another try.
+  if (code === 'EMAIL_IN_USE') return 'An account already uses this email. Sign in the way you did before.'
+  if (code === 'SUSPENDED') return 'This account is suspended.'
   if (code === 'NOT_CONFIGURED') return `Sign in with ${label} isn’t available yet.`
   if (code === 'BAD_TOKEN') return `${label} sign-in didn’t work. Try again.`
   if (code === 'POPUP_BLOCKED') return `Allow pop-ups for this site, then try Sign in with ${label} again.`
