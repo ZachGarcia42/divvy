@@ -56,6 +56,7 @@ function leftoverOrder<T extends { id: string }>(rows: T[], priority: string[]):
 }
 
 export type SplitMethod = 'equal' | 'exact' | 'percent' | 'shares' | 'adjust'
+export const SPLIT_METHODS: SplitMethod[] = ['equal', 'exact', 'percent', 'shares', 'adjust']
 
 /**
  * `adjust` (design v2): each person has a signed adjustment in minor units on top of an equal split of what is
