@@ -1,12 +1,13 @@
 import { PAY_FIELD, PAY_LABELS, PAY_PROVIDERS, SIMPLIFY_COPY, SIMPLIFY_EXAMPLE, calendarDateInTimeZone, checkHandle, computeShares, deletionBalanceWarning, deletionSoloNotice, formatMoney, parseMajor, payNote, payOpening, savingsText, simplifySavings, splitPhrase, startingSplit, type PayHandles, type PayLink, type PayProvider, type SplitSpec } from '@divvy/domain'
 import { appleDeleteCancelled, appleDeletionCode } from './apple-delete.ts'
 import { payRowsFor } from './pay-rows.ts'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiError, type GroupDetail } from './api.ts'
 import { SpendingChart, categoryColor, entriesOf, type ChartResponse } from './charts.tsx'
 import { DebtFlow } from './debt-flow.tsx'
 import { GoogleButton } from './google.tsx'
+import { parseItems, submitOnce, type ItemRow } from './money-actions.ts'
 import { chooseTheme, themeChoice, type ThemeChoice } from './theme.ts'
 
 type Me = { userId: string; email: string; participantId: string; displayName: string; homeCurrency: string; pay?: PayHandles }
@@ -24,6 +25,14 @@ function openPayLink(link: PayLink) {
     return
   }
   window.open(opening.url, '_blank', 'noopener')
+}
+
+function useSubmitOnce(fallback: string, holdOnSuccess = false) {
+  const lock = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const submit = (task: () => Promise<unknown>, refresh?: () => Promise<unknown>) => submitOnce(lock, task, { onBusy: setBusy, onError: setError, fallback, holdOnSuccess }, refresh)
+  return { busy, error, submit }
 }
 
 function SimplifyNote({ detail }: { detail: GroupDetail }) {
@@ -318,6 +327,7 @@ function GroupPage() {
   const [chartBody, setChartBody] = useState<ChartResponse | null>(null)
   const [chartError, setChartError] = useState<string | null>(null)
   const [tab, setTab] = useState<'activity' | 'charts' | 'settings'>('activity')
+  const record = useSubmitOnce('Could not record the payment')
   const reload = () => {
     api<ChartResponse>(`/api/groups/${id}/charts?from=0001-01-01&to=9999-12-31`).then(setChartBody).catch((reason: Error) => setChartError(reason.message))
     return api<GroupDetail>(`/api/groups/${id}`).then(setDetail)
@@ -361,6 +371,7 @@ function GroupPage() {
         <h2>Who pays whom</h2>
         <SimplifyNote detail={detail} />
         {detail.payments.length === 0 && <p className="muted">This group is settled.</p>}
+        {record.error && <div className="error" role="alert">{record.error}</div>}
         {detail.payments.map((payment) => {
           const payee = detail.members.find((member) => member.id === payment.toId)
           const pay = payment.fromId === detail.yourParticipantId ? payRowsFor(payee?.pay, payment.minor, detail.currency, detail.group.name) : null
@@ -370,10 +381,9 @@ function GroupPage() {
               <span>{names.get(payment.fromId)} pays {names.get(payment.toId)}</span>
               <span className="actions">
                 <strong className="money">{formatMoney(payment.minor, detail.currency)}</strong>
-                <button className="secondary" onClick={async () => {
+                <button className="secondary" disabled={record.busy} onClick={() => record.submit(async () => {
                   await api(`/api/groups/${id}/settlements`, { method: 'POST', body: JSON.stringify({ fromId: payment.fromId, toId: payment.toId, minor: payment.minor, note: 'Recorded in Divvy' }) })
-                  await reload()
-                }}>Record</button>
+                }, reload)}>Record</button>
                 <Link to={`/people/${payment.fromId === detail.yourParticipantId ? payment.toId : payment.fromId}`}>All groups</Link>
               </span>
             </div>
@@ -537,10 +547,10 @@ function ExpensePage() {
   const [values, setValues] = useState<Record<string, string>>({})
   const [kind, setKind] = useState<'expense' | 'reimbursement'>('expense')
   const [itemize, setItemize] = useState(false)
-  const [items, setItems] = useState<{ label: string; amount: string; people: string[] }[]>([{ label: '', amount: '', people: [] }])
+  const [items, setItems] = useState<ItemRow[]>([{ label: '', amount: '', people: [] }])
   const [tax, setTax] = useState('')
   const [tip, setTip] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const { busy, error, submit } = useSubmitOnce('Could not save', true)
 
   useEffect(() => {
     api<GroupDetail>(`/api/groups/${id}`).then((group) => {
@@ -575,73 +585,57 @@ function ExpensePage() {
     }
   }
 
-  const save = async (event: FormEvent) => {
-    event.preventDefault()
-    setError(null)
-    try {
-      if (repeat) {
-        const minor = parseMajor(amount, currency)
-        if (!spec) throw new ApiError('Finish the split so the shares add up')
-        const shares = computeShares(minor, spec)
-        await api(`/api/groups/${id}/recurrences`, {
-          method: 'POST',
-          body: JSON.stringify({
-            description,
-            categoryId,
-            frequency,
-            startDate,
-            settlementMinor: minor,
-            payers: [{ participantId: payerId, minor }],
-            shares,
-          }),
-        })
-        navigate(`/groups/${id}`)
-        return
-      }
-      const minor = itemize ? 1 : parseMajor(amount, currency)
-      const itemPayload = items
-        .filter((item) => item.label.trim() && item.amount.trim())
-        .map((item) => ({
-          label: item.label.trim(),
-          minor: parseMajor(item.amount, currency),
-          participantIds: item.people,
-        }))
-      if (itemize && itemPayload.length === 0) throw new ApiError('Add at least one item')
-      if (itemize && itemPayload.some((item) => item.participantIds.length === 0)) {
-        throw new ApiError('Assign each item to the people who had it')
-      }
-      const taxMinor = itemize && tax.trim() ? parseMajor(tax, currency) : 0
-      const tipMinor = itemize && tip.trim() ? parseMajor(tip, currency) : 0
-      if (!itemize && !spec) throw new ApiError('Finish the split so the shares add up')
-      const payers = payerList(payerId, secondPayerId, secondAmount, minor, currency, detail.currency, itemize)
-      await api(`/api/groups/${id}/expenses`, {
+  const save = async () => {
+    if (repeat) {
+      const minor = parseMajor(amount, currency)
+      if (!spec) throw new ApiError('Finish the split so the shares add up')
+      const shares = computeShares(minor, spec)
+      await api(`/api/groups/${id}/recurrences`, {
         method: 'POST',
         body: JSON.stringify({
           description,
-          date,
           categoryId,
-          kind,
-          originalMinor: itemize ? itemPayload.reduce((sum, item) => sum + item.minor, 0) + taxMinor + tipMinor : minor,
-          originalCurrency: currency,
-          payers,
-          ...(itemize
-            ? { items: itemPayload, taxMinor, tipMinor, discountMinor: 0 }
-            : { split: spec }),
+          frequency,
+          startDate,
+          settlementMinor: minor,
+          payers: [{ participantId: payerId, minor }],
+          shares,
         }),
       })
       navigate(`/groups/${id}`)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not save')
+      return
     }
+    const minor = itemize ? 1 : parseMajor(amount, currency)
+    const itemPayload = parseItems(itemize, items, currency)
+    const taxMinor = itemize && tax.trim() ? parseMajor(tax, currency) : 0
+    const tipMinor = itemize && tip.trim() ? parseMajor(tip, currency) : 0
+    if (!itemize && !spec) throw new ApiError('Finish the split so the shares add up')
+    const payers = payerList(payerId, secondPayerId, secondAmount, minor, currency, detail.currency, itemize)
+    await api(`/api/groups/${id}/expenses`, {
+      method: 'POST',
+      body: JSON.stringify({
+        description,
+        date,
+        categoryId,
+        kind,
+        originalMinor: itemize ? itemPayload.reduce((sum, item) => sum + item.minor, 0) + taxMinor + tipMinor : minor,
+        originalCurrency: currency,
+        payers,
+        ...(itemize
+          ? { items: itemPayload, taxMinor, tipMinor, discountMinor: 0 }
+          : { split: spec }),
+      }),
+    })
+    navigate(`/groups/${id}`)
   }
 
   return (
-    <form className="wrap panel stack" onSubmit={save}>
+    <form className="wrap panel stack" onSubmit={(event) => { event.preventDefault(); void submit(save) }}>
       <p className="kicker">{detail.group.name}</p>
       <h1>{repeat ? 'Repeating expense' : 'Add an expense'}</h1>
       <div className="pills" role="group" aria-label="What kind of expense">
         <button type="button" className={repeat ? 'pill' : 'pill on'} onClick={() => setRepeat(false)}>One time</button>
-        <button type="button" className={repeat ? 'pill on' : 'pill'} onClick={() => { setRepeat(true); setItemize(false); setCurrency(detail.currency) }}>Repeating</button>
+        <button type="button" className={repeat ? 'pill on' : 'pill'} onClick={() => { setRepeat(true); setItemize(false); setKind('expense'); setCurrency(detail.currency) }}>Repeating</button>
       </div>
       {repeat && <p className="muted">This repeats in {detail.currency}. The next one is posted when it comes due. Months that already passed are not filled in.</p>}
       {repeat && (detail.recurrences ?? []).map((recurrence) => (
@@ -739,9 +733,9 @@ function ExpensePage() {
           <p className="muted">Each line is only for the people checked on it. Tax and tip follow those shares. Amounts are in {currency}{currency !== detail.currency ? `, then converted into ${detail.currency}` : ''}.</p>
         </div>
       )}
-      <label className="check"><input type="checkbox" checked={kind === 'reimbursement'} onChange={(event) => setKind(event.target.checked ? 'reimbursement' : 'expense')} /> This is a refund coming back into the group</label>
+      {!repeat && <label className="check"><input type="checkbox" checked={kind === 'reimbursement'} onChange={(event) => setKind(event.target.checked ? 'reimbursement' : 'expense')} /> This is a refund coming back into the group</label>}
       {error && <div className="error">{error}</div>}
-      <button className="primary" type="submit">{repeat ? 'Save repeat' : 'Save expense'}</button>
+      <button className="primary" type="submit" disabled={busy}>{repeat ? 'Save repeat' : 'Save expense'}</button>
     </form>
   )
 }
@@ -750,6 +744,7 @@ function PersonPage() {
   const { id = '' } = useParams()
   const [data, setData] = useState<{ participant: { name: string }; lines: { groupId: string; groupName: string; currency: string; minor: number; fromId: string; toId: string }[]; canSettleAll: boolean } | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  const { busy, error, submit } = useSubmitOnce('Could not record these payments')
   useEffect(() => { api<NonNullable<typeof data>>(`/api/people/${id}`).then(setData) }, [id])
   if (!data) return <p className="wrap">Loading…</p>
   const lines = data.lines.filter((line) => line.minor > 0)
@@ -762,7 +757,8 @@ function PersonPage() {
         </div>
       ))}
       {lines.length === 0 && <p className="muted">You are settled with {data.participant.name}.</p>}
-      {data.canSettleAll && <button className="primary" onClick={async () => {
+      {error && <div className="error" role="alert">{error}</div>}
+      {data.canSettleAll && <button className="primary" disabled={busy} onClick={() => submit(async () => {
         await api('/api/settle-all', {
           method: 'POST',
           body: JSON.stringify({
@@ -771,8 +767,7 @@ function PersonPage() {
           }),
         })
         setMessage('Recorded a settlement in each group.')
-        setData(await api(`/api/people/${id}`))
-      }}>Record all of these</button>}
+      }, async () => setData(await api(`/api/people/${id}`)))}>Record all of these</button>}
       {!data.canSettleAll && lines.length > 1 && <p className="muted">These groups use different currencies, so record each settlement inside its group.</p>}
       {message && <p>{message}</p>}
     </div>
