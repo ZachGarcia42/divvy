@@ -936,7 +936,7 @@ export class Repo {
       })
       await this.history(sql, id, actor.participantId, 'created', null)
     })
-    await this.notifyGroup(groupId, actor.participantId, prepared.description || `${actor.displayName} added an expense`, `${actor.displayName} added an expense for ${formatMoney(prepared.settlementMinor, prepared.groupCurrency)}`, { expenseId: id })
+    await this.notifyGroup(groupId, actor.participantId, prepared.description || `${actor.displayName} added an expense`, `${actor.displayName} added an expense for ${formatMoney(prepared.settlementMinor, prepared.groupCurrency)}`)
     return { id }
   }
 
@@ -984,7 +984,7 @@ export class Repo {
       })
       await this.history(sql, expenseId, actor.participantId, 'edited', diffExpense(current, prepared), historyId)
     })
-    await this.notifyGroup(groupId, actor.participantId, prepared.description || `${actor.displayName} edited an expense`, `${actor.displayName} edited an expense`, { expenseId })
+    await this.notifyGroup(groupId, actor.participantId, prepared.description || `${actor.displayName} edited an expense`, `${actor.displayName} edited an expense`)
   }
 
   /** One expense with who changed what and when (oldest first). */
@@ -1028,7 +1028,7 @@ export class Repo {
       description: current.description,
     })
     await this.history(this.sql, expenseId, actor.participantId, 'deleted', null)
-    await this.notifyGroup(groupId, actor.participantId, current.description || `${actor.displayName} deleted an expense`, `${actor.displayName} deleted an expense`, { expenseId })
+    await this.notifyGroup(groupId, actor.participantId, current.description || `${actor.displayName} deleted an expense`, `${actor.displayName} deleted an expense`)
   }
 
   async restoreExpense(actor: Actor, groupId: string, expenseId: string) {
@@ -3329,10 +3329,9 @@ function rewriteNotificationSlots(
     const verb = title.endsWith(' added an expense') ? 'added' : title.endsWith(' edited an expense') ? 'edited' : 'deleted'
     nextTitle = replaceLeadingSlot(title, ` ${verb} an expense`, actorLabel) ?? `${actorLabel} ${verb} an expense`
   }
-  // The payload says whether this is a settlement (an expense can be titled "Settlement" too). Only older rows without one go by title.
-  const settlement = Object.keys(payload).length > 0
-    ? [payload.fromId, payload.toId, payload.settlementId].some((id) => typeof id === 'string')
-    : title === 'Settlement'
+  // An expense can be titled "Settlement" too, so without settlement ids the body decides.
+  const settlement = [payload.fromId, payload.toId, payload.settlementId].some((id) => typeof id === 'string')
+    || (title === 'Settlement' && !/ (added an expense for \S.*|edited an expense|deleted an expense)$/.test(body))
   if (settlement) {
     nextBody = rewriteActivitySlots({ kind: 'settlement.created', summary: body, payload, actor_participant_id: actorId }, labels, deletedIds, currency)
   } else if (actorDeleted) {
