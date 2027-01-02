@@ -383,6 +383,8 @@ export class Repo {
         `update invites set expires_at = $1, token = null where created_by_user_id = $2 and accepted_at is null`,
         [now, actor.userId],
       )
+      await sql.query(`delete from outbound_emails where lower(to_email) = $1`, [user.email])
+      await sql.query(`delete from invites where lower(email) = $1`, [user.email])
       await sql.query(
         `update users set email = $1, display_name = 'Deleted user', venmo_handle = null, paypal_handle = null,
            cashapp_handle = null, zelle_handle = null, deleted_at = $2 where id = $3`,
@@ -1339,8 +1341,9 @@ export class Repo {
       `select distinct p.user_id, p.id as participant_id
        from expense_lines el
        join participants p on p.id = el.participant_id
-       where el.expense_id = $1 and p.user_id is not null`,
-      [targetId],
+       join memberships m on m.participant_id = p.id and m.group_id = $2
+       where el.expense_id = $1 and p.user_id is not null and m.removed_at is null and m.muted = false`,
+      [targetId, groupId],
     )
     for (const person of involved) {
       if (person.participant_id === actor.participantId || !person.user_id) continue
@@ -1562,6 +1565,11 @@ export class Repo {
     const ledger = await this.loadLedger(groupId)
     const edge = paymentBetween(suggestedPayments(ledger.expenses, ledger.settlements, group.simplify), actor.participantId, toParticipantId)
     if (!edge || edge.minor <= 0) throw new LedgerError('BAD_NUDGE', 'There is no outstanding balance to nudge')
+    const membership = await this.one<{ muted: boolean }>(
+      `select muted from memberships where group_id = $1 and participant_id = $2 and removed_at is null`,
+      [groupId, toParticipantId],
+    )
+    if (!membership) throw new LedgerError('BAD_NUDGE', 'That person is no longer in this group')
     try {
       await this.sql.query(
         `insert into nudges (id, group_id, from_user_id, to_participant_id, nudge_date) values ($1,$2,$3,$4,$5)`,
@@ -1570,6 +1578,8 @@ export class Repo {
     } catch {
       throw new LedgerError('BAD_NUDGE', 'You already nudged this person in this group today')
     }
+    // Muting covers nudges too. The sender still gets the usual answer, so it doesn't reveal who muted the group.
+    if (membership.muted) return
     const target = await this.mustParticipant(toParticipantId)
     const text = `${actor.displayName} nudged you about ${formatMoney(edge.minor, group.settlement_currency)} in ${group.name}`
     if (target.user_id) {
@@ -3074,7 +3084,8 @@ function publicMember(member: MemberRow) {
   return {
     id: member.id,
     name: member.display_name,
-    email: deleted ? null : member.email,
+    // Account emails stay private (your own is on /api/me). A placeholder's email was typed by a member, so it is kept.
+    email: deleted || member.user_id ? null : member.email,
     hasAccount: Boolean(member.user_id) && !deleted,
     removed: Boolean(member.removed_at),
     deleted,
@@ -3318,7 +3329,10 @@ function rewriteNotificationSlots(
     const verb = title.endsWith(' added an expense') ? 'added' : title.endsWith(' edited an expense') ? 'edited' : 'deleted'
     nextTitle = replaceLeadingSlot(title, ` ${verb} an expense`, actorLabel) ?? `${actorLabel} ${verb} an expense`
   }
-  if (title === 'Settlement') {
+  // An expense can be titled "Settlement" too, so without settlement ids the body decides.
+  const settlement = [payload.fromId, payload.toId, payload.settlementId].some((id) => typeof id === 'string')
+    || (title === 'Settlement' && !/ (added an expense for \S.*|edited an expense|deleted an expense)$/.test(body))
+  if (settlement) {
     nextBody = rewriteActivitySlots({ kind: 'settlement.created', summary: body, payload, actor_participant_id: actorId }, labels, deletedIds, currency)
   } else if (actorDeleted) {
     if (body.includes(' added an expense for ')) {
