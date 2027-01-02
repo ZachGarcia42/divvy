@@ -1132,11 +1132,16 @@ export class Repo {
   }
 
   async settleAll(actor: Actor, otherParticipantId: string, lines: { groupId: string; fromId: string; toId: string; minor: number }[]) {
-    if (lines.length === 0) throw new LedgerError('BAD_SETTLEMENT', 'Nothing to settle')
+    if (!Array.isArray(lines) || lines.length === 0) throw new LedgerError('BAD_SETTLEMENT', 'Nothing to settle')
+    if (lines.length > 100) throw new LedgerError('BAD_SETTLEMENT', 'Settle at most 100 groups at once')
     const currencies = new Set<string>()
+    // Every read happens before the transaction: on PGlite a query on the outer connection inside it waits forever.
+    const dates: string[] = []
     for (const line of lines) {
+      if (!line || typeof line !== 'object' || typeof line.groupId !== 'string') throw new LedgerError('BAD_SETTLEMENT', 'Each settlement needs a group')
       const { group } = await this.requireMember(actor, line.groupId)
       currencies.add(group.settlement_currency)
+      dates.push(calendarDateInTimeZone(group.timezone, this.deps.now()))
       assertAmount(line.minor, 'Settlement')
       const pair = new Set([line.fromId, line.toId])
       if (!pair.has(actor.participantId) || !pair.has(otherParticipantId) || line.fromId === line.toId) {
@@ -1148,10 +1153,10 @@ export class Repo {
       throw new LedgerError('MIXED_CURRENCY', 'Settle each currency on its own')
     }
     await this.sql.tx(async (sql) => {
-      for (const line of lines) {
-        const group = await this.mustGroup(line.groupId)
-        const today = calendarDateInTimeZone(group.timezone, this.deps.now())
+      for (const [index, line] of lines.entries()) {
+        const today = dates[index]!
         const id = newId()
+
         await sql.query(
           `insert into settlements (id, group_id, settlement_date, from_participant_id, to_participant_id, minor, note)
            values ($1,$2,$3,$4,$5,$6,$7)`,
