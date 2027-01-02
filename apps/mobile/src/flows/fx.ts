@@ -1,6 +1,7 @@
 // Multiple currencies, the client side: what the Add-expense sheet shows while an amount in another currency is converted, and how
 // an expense that was entered in another currency reads in the list and the detail. Pure, so it is unit-tested; the server is the authority.
-import { assertRate, convertMinor, exponentOf, formatMoney, LedgerError, parseMajor } from '@divvy/domain'
+import { assertRate, convertMinor, exponentOf, formatMoney, LedgerError } from '@divvy/domain'
+import { normalizeDecimal, parseTypedAmount } from './amount'
 import { monthDay } from './view'
 
 export type Quote = { rate: string; rateDate: string; source: 'ecb' | 'manual' }
@@ -17,15 +18,15 @@ export function rateSourceText(source: string | null | undefined, rateDate: stri
   return rateDate === expenseDate ? `ECB · ${monthDay(rateDate)}` : `ECB · ${monthDay(rateDate)} (latest before ${monthDay(expenseDate)})`
 }
 
-/** A typed rate, or null while it is not a usable positive decimal yet. */
+/** A typed rate in the plain dot form the server takes ("0,92" → "0.92"), or null while it is not a usable positive decimal yet. */
 export function manualRateOrNull(text: string): string | null {
-  try { return assertRate(text) } catch { return null }
+  try { return assertRate(normalizeDecimal(text)) } catch { return null }
 }
 
 export type SheetMoney = {
   /** What was typed, in the expense's own currency (no $100,000 limit: that applies to the converted amount). */
   original: number | null
-  /** The same amount in the group currency; null while the amount or the rate is missing. */
+  /** The same amount in the group currency; null while the amount or the rate is missing, or when it converts to zero. */
   converted: number | null
   /** Why the typed amount can't be used (wrong decimals, zero…), or null. */
   error: string | null
@@ -35,13 +36,16 @@ export function sheetMoney(amountText: string, expenseCurrency: string, groupCur
   const same = expenseCurrency === groupCurrency
   if (!amountText.trim()) return { original: null, converted: null, error: null }
   let original: number
-  try { original = parseMajor(amountText, expenseCurrency, { cap: same }) } catch (reason) {
+  try { original = parseTypedAmount(amountText, expenseCurrency, { cap: same }) } catch (reason) {
     if (reason instanceof LedgerError && reason.code === 'TOO_LARGE') return { original: null, converted: null, error: null }
     return { original: null, converted: null, error: reason instanceof Error ? reason.message : 'Not an amount' }
   }
   if (same) return { original, converted: original, error: null }
   if (!rate) return { original, converted: null, error: null }
-  return { original, converted: convertMinor(original, expenseCurrency, rate, groupCurrency), error: null }
+  const converted = convertMinor(original, expenseCurrency, rate, groupCurrency)
+  // The sheet shows the error only when there is no converted amount.
+  if (converted === 0) return { original, converted: null, error: `Too small: that converts to ${formatMoney(0, groupCurrency)}. Enter a larger amount.` }
+  return { original, converted, error: null }
 }
 
 type Row = { originalMinor?: number; originalCurrency?: string; settlementMinor: number; rate?: string | null; rateSource?: string | null; rateDate?: string | null; date: string }

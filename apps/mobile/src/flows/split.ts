@@ -1,6 +1,7 @@
 // Design v2 split editor: pure state + validation for the "+ Add expense" sheet (kept out of the UI so it is unit-tested).
 // The server is the authority (it re-validates and refuses a split that does not add up); this mirrors it live.
 import { allocateByWeights, computeShares, exponentOf, formatMoney, LedgerError, maxExpenseMinor, parseMajor, type SplitMethod, type SplitSpec } from '@divvy/domain'
+import { amountProblem, isCommaGrouped, normalizeDecimal, parseTypedAmount, ungroupPasted } from './amount'
 
 export const METHOD_LABELS: Record<SplitMethod, string> = { equal: 'Equal', exact: 'Exact', percent: '%', shares: 'Shares', adjust: 'Adjust' }
 export const METHODS: SplitMethod[] = ['equal', 'exact', 'percent', 'shares', 'adjust']
@@ -100,10 +101,11 @@ export function adjustDisplay(value: string): string {
 /**
  * What an amount field keeps of typed or pasted text: digits and one decimal point, no signs or letters, at most the
  * currency's decimals. With no dot, a comma is a decimal comma ("1,5" is 1.5) unless it is clearly thousands ("1,000"); with a dot, commas are thousands marks.
+ * Pasted amounts lose their currency sign first, and dot grouping ("1.234,56") is undone.
  */
 export function sanitizeAmountText(text: string, exp = 2): string {
-  let t = text.replace(/\s/g, '')
-  if (!t.includes('.') && t.includes(',') && !/^\d{1,3}(,\d{3})+$/.test(t)) t = t.replace(',', '.')
+  let t = ungroupPasted(text, exp).replace(/\s/g, '')
+  if (!t.includes('.') && t.includes(',') && !isCommaGrouped(t)) t = t.replace(',', '.')
   t = t.replace(/[^\d.]/g, '')
   const dot = t.indexOf('.')
   if (dot === -1) return t
@@ -133,7 +135,7 @@ export function toggleAdjustSign(value: string): string {
 
 /** "33.33" -> 3333 basis points; blank is 0; null when it is not a percent with at most two decimals. */
 export function parsePercentBps(input: string): number | null {
-  const text = input.trim().replace(/%$/, '').trim()
+  const text = normalizeDecimal(input.trim().replace(/%$/, ''))
   if (!text) return 0
   if (!/^\d+(\.\d{1,2})?$/.test(text)) return null
   return Math.round(Number(text) * 100)
@@ -147,12 +149,12 @@ export function bpsText(bps: number) {
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 function totalOf(amountText: string, currency: string): number | null {
-  try { return parseMajor(amountText, currency) } catch { return null }
+  try { return parseTypedAmount(amountText, currency) } catch { return null }
 }
 
 /** True when the amount is a well-formed number above the per-expense cap (the API's cap, 100,000 major units). */
 export function amountTooLarge(amountText: string, currency: string): boolean {
-  try { parseMajor(amountText, currency); return false } catch (reason) { return reason instanceof LedgerError && reason.code === 'TOO_LARGE' }
+  try { parseTypedAmount(amountText, currency); return false } catch (reason) { return reason instanceof LedgerError && reason.code === 'TOO_LARGE' }
 }
 
 function gcd(a: number, b: number): number { return b === 0 ? a : gcd(b, a % b) }
@@ -206,6 +208,8 @@ export function evaluate(draft: Draft, memberIds: string[], amountText: string, 
   if (total === null && amountTooLarge(amountText, currency)) {
     return { ok: false, results: {}, bar: { tone: 'bad', left: `Max is ${money(maxExpenseMinor(currency))}`, right: 'Lower the amount' }, spec: null, cta: 'Lower the amount', amountBad: true }
   }
+  const problem = total === null ? amountProblem(amountText, currency) : null
+  if (problem) return { ...idle(''), bar: { tone: 'bad', ...problem }, amountBad: true }
   if (draft.method === 'equal') {
     const ids = memberIds.filter((id) => draft.included[id])
     if (ids.length === 0) return bad('No one is included', 'Pick at least one person')

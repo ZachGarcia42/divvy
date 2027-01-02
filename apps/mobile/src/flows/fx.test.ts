@@ -32,7 +32,9 @@ describe('amounts in another currency', () => {
   })
   it('accepts only plain positive decimals as a typed rate', () => {
     expect(manualRateOrNull(' 1.08 ')).toBe('1.08')
-    for (const bad of ['', '0', '-1', '1e3', '1,5', 'abc', '1.']) expect(manualRateOrNull(bad), bad).toBeNull()
+    expect(manualRateOrNull('1,5')).toBe('1.5')
+    expect(manualRateOrNull('1.')).toBe('1')
+    for (const bad of ['', '0', '-1', '1e3', '1,2,5', 'abc', '.']) expect(manualRateOrNull(bad), bad).toBeNull()
   })
   it('shows original, converted and rate for a converted expense only', () => {
     const eur = { originalMinor: 10000, originalCurrency: 'EUR', settlementMinor: 10765, rate: '1.0765', rateSource: 'ecb', rateDate: '2026-10-30', date: '2026-11-01' }
