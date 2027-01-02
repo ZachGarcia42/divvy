@@ -21,7 +21,7 @@ const check = (name, ok, extra = '') => { console.log(ok ? 'PASS' : 'FAIL', name
       for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
         const i = (y * width + x) * 4; const lum = (data[i] + data[i + 1] + data[i + 2]) / 3
         const dx = x + 0.5 - width / 2, dy = y + 0.5 - height / 2
-        if (lum < 140 && dx * dx + dy * dy < (width / 2 - 5) ** 2) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
+        if (lum > 140 && dx * dx + dy * dy < (width / 2 - 5) ** 2) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
       }
       return { n, cx: (x0 + x1 + 1) / 2 - width / 2, cy: (y0 + y1 + 1) / 2 - height / 2, w: x1 - x0 + 1, h: y1 - y0 + 1 }
     }, png.toString('base64'))

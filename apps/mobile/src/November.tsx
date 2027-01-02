@@ -11,7 +11,10 @@ import { CODE_LENGTH, codeFailure, resendPresentation, sanitizeCode, shouldSubmi
 
 // Placeholder: C.muted at 40% opacity; the empty field also drops to normal weight (see codeEmpty).
 const CODE_PLACEHOLDER = 'rgba(107, 122, 114, 0.4)'
-const C = { ink: '#14221c', body: '#3d4741', muted: '#5f6f67', teal: '#0f766e', line: '#e4e8e2', bg: '#f6f7f4', soft: '#f3faf7', softLine: '#cfe3db', red: '#8d2f39', redSoft: '#fbeef0' }
+import { liveUi } from './theme/live'
+import { registerThemeBinder, useTheme } from './theme/ThemeProvider'
+const U = liveUi()
+const C = { get ink() { return U.ink }, get body() { return U.body }, get muted() { return U.muted }, get teal() { return U.teal }, get line() { return U.line }, get bg() { return U.bg }, get card() { return U.card }, get soft() { return U.elevated }, get softLine() { return U.glow }, get red() { return U.red }, get redSoft() { return U.redS }, get onTeal() { return U.onTeal }, get cta() { return U.cta } }
 
 function useNow(clock: () => number) {
   const [now, setNow] = useState(clock())
@@ -156,6 +159,7 @@ export function CheckEmail({ email, pendingInvite, lastSentAt, now: clock, onRes
   onCode: (code: string) => Promise<void>
   onBack: () => void
 }) {
+  useTheme()
   const [resends, setResends] = useState(0)
   const [pointToResend, setPointToResend] = useState(false)
   const [resentAt, setResentAt] = useState<number | null>(null)
@@ -210,6 +214,7 @@ export function CheckEmail({ email, pendingInvite, lastSentAt, now: clock, onRes
 }
 
 export function ExpiredLink({ hasEmail, onSendNew, onBack }: { hasEmail: boolean; onSendNew: () => Promise<void>; onBack: () => void }) {
+  useTheme()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   return (
@@ -284,6 +289,7 @@ function useNameForm(initial: string, save: (name: string) => Promise<void>, don
 export function NameSheet({ initial, onSave, onSaved, onClose }: {
   initial: string; onSave: (name: string) => Promise<void>; onSaved: (name: string) => void; onClose: () => void
 }) {
+  useTheme()
   const form = useNameForm(initial, onSave, onSaved)
   const inset = useBottomInset()
   const lift = useKeyboardLift()
@@ -305,6 +311,7 @@ export function NameSheet({ initial, onSave, onSaved, onClose }: {
 }
 
 export function NamePrompt({ current, onSave, onDone }: { current: string; onSave: (name: string) => Promise<void>; onDone: (name: string | null) => void }) {
+  useTheme()
   const form = useNameForm(current, onSave, (name) => onDone(name))
   return (
     <SafeAreaView style={s.screen} edges={['top', 'left', 'right', 'bottom']}>
@@ -323,6 +330,7 @@ export function NamePrompt({ current, onSave, onDone }: { current: string; onSav
 export function JoinCard({ view, onJoin, onNotNow, onOk, onRetry }: {
   view: JoinView; onJoin: () => void; onNotNow: () => void; onOk: () => void; onRetry: () => void
 }) {
+  useTheme()
   if (view.kind === 'loading') {
     return <View style={s.card} testID="join-loading"><Text style={s.muted}>Opening the group link…</Text></View>
   }
@@ -375,12 +383,13 @@ export function Toast({ text }: { text: string | null }) {
 }
 
 function ToastBody({ text }: { text: string }) {
+  useTheme()
   useAnnounce(text)
   const insets = useSafeAreaInsets()
   return <View style={[s.toast, { bottom: 24 + insets.bottom }]} testID="toast" pointerEvents="none"><Text style={s.toastText} accessibilityLiveRegion="polite">{text}</Text></View>
 }
 
-const s = StyleSheet.create({
+function makeS() { return StyleSheet.create({
   screen: { flex: 1, backgroundColor: C.bg },
   center: { flexGrow: 1, padding: 24, justifyContent: 'center', gap: 12 },
   topBar: { paddingHorizontal: 12, paddingTop: 4, alignItems: 'flex-start' },
@@ -398,8 +407,8 @@ const s = StyleSheet.create({
   badgeText: { fontSize: 22, color: C.teal, fontWeight: '800' },
   note: { borderRadius: 12, borderWidth: 1, borderColor: C.softLine, backgroundColor: C.soft, padding: 12 },
   noteText: { color: C.body },
-  primary: { backgroundColor: C.teal, borderRadius: 999, paddingVertical: 14, paddingHorizontal: 16, alignItems: 'center' },
-  primaryText: { color: 'white', fontWeight: '700', fontSize: 16 },
+  primary: { backgroundColor: C.cta, borderRadius: 16, minHeight: 52, paddingVertical: 14, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
+  primaryText: { color: C.onTeal, fontWeight: '800', fontSize: 16 },
   secondary: { borderRadius: 999, paddingVertical: 13, paddingHorizontal: 14, alignItems: 'center', borderWidth: 1, borderColor: C.softLine, backgroundColor: C.soft },
   secondaryText: { color: C.teal, fontWeight: '700', fontSize: 16 },
   disabled: { opacity: 0.5 },
@@ -407,31 +416,33 @@ const s = StyleSheet.create({
   linkText: { color: C.teal, fontWeight: '700' },
   row: { flexDirection: 'row', gap: 10 },
   grow: { flex: 1 },
-  field: { flexDirection: 'row', alignItems: 'center', borderWidth: 1.5, borderColor: C.teal, borderRadius: 12, backgroundColor: 'white', paddingHorizontal: 12 },
+  field: { flexDirection: 'row', alignItems: 'center', borderWidth: 1.5, borderColor: C.teal, borderRadius: 12, backgroundColor: C.card, paddingHorizontal: 12 },
   fieldBad: { borderColor: C.red, backgroundColor: C.redSoft },
   fieldInput: { flex: 1, paddingVertical: 12, fontSize: 16, color: C.ink },
   counter: { fontSize: 12, fontWeight: '700', color: C.muted },
   scrim: { flex: 1, backgroundColor: 'rgba(20,34,28,0.35)' },
   // Web: stay inside the app's centered 480px column instead of spanning the window.
   sheetWeb: { width: '100%', maxWidth: 480, alignSelf: 'center' },
-  sheet: { backgroundColor: 'white', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, paddingBottom: 32, gap: 10 },
+  sheet: { backgroundColor: C.card, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, paddingBottom: 32, gap: 10 },
   grabber: { alignSelf: 'center', width: 40, height: 5, borderRadius: 3, backgroundColor: C.line, marginBottom: 4 },
   sheetTitle: { fontSize: 20, fontWeight: '800', color: C.ink },
-  card: { backgroundColor: 'white', borderRadius: 24, padding: 18, borderWidth: 1, borderColor: C.line, gap: 10 },
+  card: { backgroundColor: C.card, borderRadius: 20, padding: 18, borderWidth: 1, borderColor: C.line, gap: 10 },
   cardTitle: { fontSize: 24, fontWeight: '800', color: C.ink },
   eyebrow: { fontSize: 12, fontWeight: '700', letterSpacing: 0.6, textTransform: 'uppercase', color: C.muted },
   member: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 },
   avatar: { width: 28, height: 28, borderRadius: 14, backgroundColor: C.teal, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { color: 'white', fontWeight: '800' },
+  avatarText: { color: C.onTeal, fontWeight: '800' },
   memberName: { fontSize: 16, color: C.ink },
-  toast: { position: 'absolute', left: 16, right: 16, bottom: 24, backgroundColor: C.ink, borderRadius: 14, padding: 14 },
-  toastText: { color: 'white', fontWeight: '600' },
+  toast: { position: 'absolute', left: 16, right: 16, bottom: 108, backgroundColor: U.hero, borderRadius: 14, padding: 14, borderWidth: 1, borderColor: U.teal },
+  toastText: { color: U.heroInk, fontWeight: '600' },
   label: { fontSize: 14, fontWeight: '700', color: C.body },
   codeWrap: { position: 'relative', justifyContent: 'center' },
   codeBad: { borderColor: C.red, borderWidth: 2 },
   codeBusy: { color: C.muted, opacity: 0.6 },
   codeSpinner: { position: 'absolute', right: 14 },
   codeEmpty: { fontWeight: '400' },
-  codeInput: { borderWidth: 1.5, borderColor: C.teal, borderRadius: 12, backgroundColor: 'white', paddingVertical: 12, fontSize: 28, fontWeight: '800', letterSpacing: 10, textAlign: 'center', color: C.ink },
+  codeInput: { borderWidth: 1.5, borderColor: C.teal, borderRadius: 12, backgroundColor: C.card, paddingVertical: 12, fontSize: 28, fontWeight: '800', letterSpacing: 10, textAlign: 'center', color: C.ink },
   srOnly: { position: 'absolute', width: 1, height: 1, opacity: 0 },
-})
+}) }
+let s = makeS()
+registerThemeBinder(() => { s = makeS() })

@@ -30,7 +30,7 @@ export function DateChip({ value, today, onChange, style, activeStyle, textStyle
         <Text style={textStyle}>📅 <Text style={boldStyle}>{dateLabel(value, today)}</Text></Text>
       </Pressable>
       {open && Platform.OS === 'ios' && (
-        <View style={{ width: '100%', borderRadius: 16, overflow: 'hidden', backgroundColor: '#ffffff14' }}>
+        <View style={{ width: '100%', borderRadius: 16, overflow: 'hidden', backgroundColor: '#132028' }}>
           <DateTimePicker value={current} mode="date" display="inline" maximumDate={max} themeVariant="dark" accentColor="#2dd4bf" onChange={picked} />
         </View>
       )}

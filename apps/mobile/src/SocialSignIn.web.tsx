@@ -158,7 +158,7 @@ export function SocialSignIn({ providers, next, onSignIn, onError }: {
       {shown.apple && (
         <Pressable style={[styles.apple, !!busy && styles.disabled]} disabled={!!busy} onPress={signInWithApple} testID="sign-in-apple"
           accessibilityRole="button" accessibilityLabel="Sign in with Apple" accessibilityState={{ disabled: !!busy, busy: busy === 'apple' }}>
-          <Ionicons name="logo-apple" size={20} color="#fff" />
+          <Ionicons name="logo-apple" size={20} color="#090D10" />
           <Text style={styles.appleText}>{busy === 'apple' ? 'Signing in…' : 'Sign in with Apple'}</Text>
         </Pressable>
       )}
@@ -170,9 +170,9 @@ export function SocialSignIn({ providers, next, onSignIn, onError }: {
 
 const styles = StyleSheet.create({
   stack: { gap: 10, alignItems: 'center' },
-  apple: { minHeight: 44, height: 44, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', flexDirection: 'row', gap: 8, borderRadius: 4, backgroundColor: '#000', alignItems: 'center', justifyContent: 'center' },
-  appleText: { fontSize: 16, fontWeight: '600', color: '#fff' },
+  apple: { minHeight: 52, height: 52, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', flexDirection: 'row', gap: 8, borderRadius: 16, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  appleText: { fontSize: 16, fontWeight: '700', color: '#090D10' },
   disabled: { opacity: 0.5 },
-  google: { minHeight: 44, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', alignItems: 'center' },
-  busy: { fontSize: 14, color: '#4b5a53' },
+  google: { minHeight: 52, width: '100%', maxWidth: SIGN_IN_WIDTH, alignSelf: 'center', alignItems: 'center' },
+  busy: { fontSize: 14, color: '#9AB3B0' },
 })

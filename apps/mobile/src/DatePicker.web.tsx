@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Modal, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native'
 import { useEscape } from './useEscape'
 import { dateFromIso, dateLabel, dayForKey, monthGrid, monthTitle, shiftMonth } from './flows/date'
+import { liveUi } from './theme/live'
+import { registerThemeBinder, useTheme } from './theme/ThemeProvider'
 
 type Props = {
   value: string; today: string; onChange: (iso: string) => void
@@ -13,8 +15,7 @@ type Props = {
   open?: boolean; onOpenChange?: (open: boolean) => void
 }
 
-const TEAL = '#0f766e'
-const INK = '#14221c'
+const U = liveUi()
 // Just the DOM this file touches (the app's tsconfig has no DOM lib).
 type El = { focus(): void; setAttribute(name: string, value: string): void; isConnected: boolean; contains(other: unknown): boolean; getAttribute(name: string): string | null; querySelector(sel: string): El | null; querySelectorAll(sel: string): ArrayLike<El> }
 type KeyEv = { key: string; shiftKey: boolean; preventDefault(): void; stopPropagation(): void }
@@ -39,6 +40,7 @@ export function DateChip({ value, today, onChange, style, activeStyle, textStyle
 }
 
 function Calendar({ value, today, onPick, onClose }: { value: string; today: string; onPick: (iso: string) => void; onClose: () => void }) {
+  useTheme()
   const start = dateFromIso(value) ?? dateFromIso(today) ?? new Date()
   const now = dateFromIso(today) ?? new Date()
   const [view, setView] = useState({ year: start.getFullYear(), month: start.getMonth() })
@@ -174,26 +176,28 @@ function Calendar({ value, today, onPick, onClose }: { value: string; today: str
   )
 }
 
-const s = StyleSheet.create({
+function makeS() { return StyleSheet.create({
   scrim: { flex: 1, backgroundColor: '#00000066', alignItems: 'center', justifyContent: 'center', padding: 16 },
-  panel: { backgroundColor: '#ffffff', borderRadius: 28, paddingHorizontal: 16, paddingTop: 18, paddingBottom: 8, width: '100%', maxWidth: 360 },
+  panel: { backgroundColor: U.card, borderRadius: 28, paddingHorizontal: 16, paddingTop: 18, paddingBottom: 8, width: '100%', maxWidth: 360, borderWidth: 1, borderColor: U.line },
   head: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6, marginBottom: 8 },
-  title: { flex: 1, fontSize: 17, fontWeight: '900', color: INK },
+  title: { flex: 1, fontSize: 17, fontWeight: '900', color: U.ink },
   nav: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   navOff: { opacity: 0.3 },
-  navText: { color: TEAL, fontSize: 26, fontWeight: '900', lineHeight: 28 },
+  navText: { color: U.teal, fontSize: 26, fontWeight: '900', lineHeight: 28 },
   week: { flexDirection: 'row' },
-  weekDay: { width: `${100 / 7}%`, textAlign: 'center', color: '#5f6f67', fontWeight: '800', fontSize: 12, paddingVertical: 6 },
+  weekDay: { width: `${100 / 7}%`, textAlign: 'center', color: U.muted, fontWeight: '800', fontSize: 12, paddingVertical: 6 },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   cell: { width: `${100 / 7}%`, height: 44, alignItems: 'center', justifyContent: 'center' },
   day: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: 'transparent' },
-  dayToday: { borderColor: TEAL },
-  dayOn: { backgroundColor: TEAL, borderColor: TEAL },
-  dayText: { color: INK, fontWeight: '700', fontSize: 15 },
-  dayOff: { color: '#aeb8b2' },
-  dayTextOn: { color: '#ffffff', fontWeight: '900' },
-  foot: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#e4e8e2', marginTop: 6 },
+  dayToday: { borderColor: U.teal },
+  dayOn: { backgroundColor: U.cta, borderColor: U.cta },
+  dayText: { color: U.ink, fontWeight: '700', fontSize: 15 },
+  dayOff: { color: U.hint },
+  dayTextOn: { color: U.onTeal, fontWeight: '900' },
+  foot: { flexDirection: 'row', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: U.line, marginTop: 6 },
   grow: { flex: 1 },
   act: { paddingVertical: 14, paddingHorizontal: 12, minHeight: 44, justifyContent: 'center' },
-  actText: { color: TEAL, fontWeight: '800', fontSize: 15 },
-})
+  actText: { color: U.teal, fontWeight: '800', fontSize: 15 },
+}) }
+let s = makeS()
+registerThemeBinder(() => { s = makeS() })

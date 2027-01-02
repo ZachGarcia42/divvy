@@ -84,8 +84,8 @@ export function SocialSignIn({ providers, next, onSignIn, onError }: {
       {Apple && (
         <Apple.AppleAuthenticationButton
           buttonType={Apple.AppleAuthenticationButtonType.SIGN_IN}
-          buttonStyle={Apple.AppleAuthenticationButtonStyle.BLACK}
-          cornerRadius={12}
+          buttonStyle={Apple.AppleAuthenticationButtonStyle.WHITE}
+          cornerRadius={16}
           style={styles.apple}
           onPress={busy ? () => undefined : signInWithApple}
         />
@@ -101,9 +101,9 @@ export function SocialSignIn({ providers, next, onSignIn, onError }: {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: 10 },
-  apple: { height: 48, width: '100%' },
-  google: { height: 48, borderRadius: 12, borderWidth: 1, borderColor: '#c9d3cd', backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
-  googleText: { fontSize: 16, fontWeight: '700', color: '#14221c' },
+  stack: { gap: 12 },
+  apple: { height: 52, width: '100%' },
+  google: { height: 52, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(45, 212, 191, 0.32)', backgroundColor: '#132028', alignItems: 'center', justifyContent: 'center' },
+  googleText: { fontSize: 16, fontWeight: '700', color: '#F0F7F6' },
   disabled: { opacity: 0.5 },
 })

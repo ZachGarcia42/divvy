@@ -10,10 +10,14 @@ import { PhotoImage } from './PhotoImage'
 import { StatusBar } from 'expo-status-bar'
 import { cameraAvailable, pickReceipt, type PhotoSource } from './pickPhoto'
 
-const C = { teal: '#0f766e', ink: '#14221c', muted: '#5f6f67', line: '#e4e8e2', card: '#ffffff', red: '#b4323f', bad: '#ffb3ba', aqua: '#2dd4bf' }
+import { liveUi } from './theme/live'
+import { registerThemeBinder, useTheme } from './theme/ThemeProvider'
+const U = liveUi()
+const C = { get teal() { return U.teal }, get ink() { return U.ink }, get muted() { return U.muted }, get line() { return U.line }, get card() { return U.card }, get red() { return U.red }, get bad() { return U.bad }, get aqua() { return U.aqua } }
 
 /** Take photo / Choose from library / Cancel. Picks, shrinks, and hands the JPEG back; errors come back as text. */
 export function ReceiptSourceSheet({ onPicked, onError, onClose }: { onPicked: (photo: PickedPhoto) => void; onError: (error: PhotoUiError) => void; onClose: () => void }) {
+  useTheme()
   const [busy, setBusy] = useState(false)
   // Offer the camera until we learn there is none (camera-less Chromebooks, tablets, cars); the library always works.
   const [hasCamera, setHasCamera] = useState(true)
@@ -67,6 +71,7 @@ export function ReceiptRow({ source, bytes, fileName, contentType, onAdd, onView
   source: ReceiptSource | null; bytes?: number; fileName?: string | null; contentType?: string | null
   onAdd: () => void; onView: () => void; onRemove: () => void; error: PhotoUiError | string | null
 }) {
+  useTheme()
   const sub = receiptAttachedLabel({ fileName, bytes, contentType })
   return (
     <View style={{ marginHorizontal: 18, marginTop: 12 }}>
@@ -102,6 +107,7 @@ export function ReceiptRow({ source, bytes, fileName, contentType, onAdd, onView
 export function ReceiptCard({ youId, photo, source, canEdit, busy, error, onAdd, onView }: {
   youId?: string | null; photo: PhotoInfo | null | undefined; source: ReceiptSource | null; canEdit: boolean; busy: boolean; error: PhotoUiError | string | null; onAdd: () => void; onView: () => void
 }) {
+  useTheme()
   if (photo === undefined) return null
   if (!photo || !source) {
     if (!canEdit) return null
@@ -151,6 +157,7 @@ function viewerHint(): string {
 export function ReceiptViewer({ source, title, subtitle, canEdit, busy, onClose, onReplace, onRemove }: {
   source: ReceiptSource; title: string; subtitle: string; canEdit: boolean; busy?: boolean; onClose: () => void; onReplace?: () => void; onRemove?: () => void
 }) {
+  useTheme()
   // Modal keeps the app's SafeAreaProvider context (same pattern as NameSheet); pad past the status bar / home indicator.
   const insets = useSafeAreaInsets()
   return (
@@ -271,57 +278,62 @@ function ReceiptError({ error, tone }: { error: PhotoUiError | string | null; to
   )
 }
 
-const s = StyleSheet.create({
-  scrim: { flex: 1, backgroundColor: '#00000066', justifyContent: 'flex-end' },
-  scrimFill: { ...StyleSheet.absoluteFillObject },
-  sheet: { padding: 12, paddingBottom: 24, width: '100%', maxWidth: 480, alignSelf: 'center' },
-  group: { backgroundColor: C.card, borderRadius: 18, overflow: 'hidden' },
-  option: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, minHeight: 56 },
-  optionText: { fontSize: 17, fontWeight: '800', color: C.teal },
-  sep: { height: 1, backgroundColor: C.line },
-})
-const r = StyleSheet.create({
-  empty: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#ffffff33', borderRadius: 16, padding: 12 },
-  cam: { width: 40, height: 40, borderRadius: 12, backgroundColor: '#ffffff14', alignItems: 'center', justifyContent: 'center' },
-  title: { color: '#ffffff', fontSize: 16, fontWeight: '800' },
-  sub: { color: '#b9c9c1', fontSize: 13, fontWeight: '600', marginTop: 1 },
-  plus: { color: '#b9c9c1', fontSize: 24, fontWeight: '600' },
-  attached: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderStyle: 'solid', borderColor: '#ffffff26', backgroundColor: '#ffffff0d', borderRadius: 16, padding: 10 },
-  attachedMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minWidth: 0 },
-  thumbSm: { width: 48, height: 62, borderRadius: 8, backgroundColor: '#ffffff22' },
-  removeHit: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
-  remove: { color: C.bad, fontSize: 15, fontWeight: '800' },
-  error: { color: C.bad, marginTop: 8, fontWeight: '600' },
-  errorLight: { color: C.red, marginTop: 8, fontWeight: '600', marginHorizontal: 4 },
-  errorRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8, marginHorizontal: 4 },
-  settingsBtn: { minHeight: 44, minWidth: 44, paddingHorizontal: 12, borderRadius: 12, backgroundColor: '#0f766e22', alignItems: 'center', justifyContent: 'center' },
-  settingsText: { color: C.teal, fontSize: 14, fontWeight: '800' },
-})
-const c = StyleSheet.create({
-  eyebrow: { fontSize: 12, fontWeight: '800', letterSpacing: 1.1, textTransform: 'uppercase', color: C.muted, marginBottom: 8, marginHorizontal: 4 },
-  // Solid white card once a receipt is attached (design 10). Dashed border stays only on the empty Add row.
-  card: { flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.card, borderWidth: 1, borderStyle: 'solid', borderColor: C.line, borderRadius: 20, padding: 12 },
-  thumb: { width: 76, height: 100, borderRadius: 10, backgroundColor: '#eef2ee' },
-  title: { fontSize: 16, fontWeight: '800', color: C.ink },
-  sub: { fontSize: 13, fontWeight: '600', color: C.muted, marginTop: 2 },
-  view: { fontSize: 15, fontWeight: '800', color: C.teal, marginTop: 8 },
-  add: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, minHeight: 56, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#b9d3c9', borderRadius: 20, backgroundColor: '#f3faf7' },
-  addText: { fontSize: 16, fontWeight: '800', color: C.teal },
-})
-const v = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#0b100e' },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingBottom: 12 },
-  close: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#ffffff1f', alignItems: 'center', justifyContent: 'center' },
-  title: { color: '#fff', fontSize: 16, fontWeight: '800' },
-  sub: { color: '#9db3a9', fontSize: 12, fontWeight: '600', marginTop: 1 },
-  frame: { flex: 1, margin: 8 },
-  zoomContent: { flexGrow: 1, justifyContent: 'center', alignItems: 'center' },
-  image: { flex: 1, width: '100%' },
-  imageFixed: { width: 320, height: 420 },
-  footer: { paddingHorizontal: 16, paddingTop: 4 },
-  hint: { textAlign: 'center', color: '#9fb4aa', fontSize: 12.5, fontWeight: '600', marginBottom: 14 },
-  actions: { flexDirection: 'row', gap: 12 },
-  btn: { flex: 1, minHeight: 52, borderRadius: 16, backgroundColor: '#1f2b26', alignItems: 'center', justifyContent: 'center' },
-  btnRed: { backgroundColor: '#3a2a2c' },
-  btnText: { color: '#fff', fontSize: 16, fontWeight: '800' },
-})
+function makeReceiptStyles() {
+  return {
+    s: StyleSheet.create({
+      scrim: { flex: 1, backgroundColor: '#00000066', justifyContent: 'flex-end' },
+      scrimFill: { ...StyleSheet.absoluteFillObject },
+      sheet: { padding: 12, paddingBottom: 24, width: '100%', maxWidth: 480, alignSelf: 'center' },
+      group: { backgroundColor: C.card, borderRadius: 18, overflow: 'hidden' },
+      option: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, minHeight: 56 },
+      optionText: { fontSize: 17, fontWeight: '800', color: C.teal },
+      sep: { height: 1, backgroundColor: C.line },
+    }),
+    r: StyleSheet.create({
+      empty: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1.5, borderStyle: 'dashed', borderColor: C.line, borderRadius: 16, padding: 12 },
+      cam: { width: 40, height: 40, borderRadius: 12, backgroundColor: U.elevated, alignItems: 'center', justifyContent: 'center' },
+      title: { color: C.ink, fontSize: 16, fontWeight: '800' },
+      sub: { color: C.muted, fontSize: 13, fontWeight: '600', marginTop: 1 },
+      plus: { color: C.muted, fontSize: 24, fontWeight: '600' },
+      attached: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderStyle: 'solid', borderColor: C.line, backgroundColor: U.elevated, borderRadius: 16, padding: 10 },
+      attachedMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minWidth: 0 },
+      thumbSm: { width: 48, height: 62, borderRadius: 8, backgroundColor: U.elevated },
+      removeHit: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
+      remove: { color: C.bad, fontSize: 15, fontWeight: '800' },
+      error: { color: C.bad, marginTop: 8, fontWeight: '600' },
+      errorLight: { color: C.red, marginTop: 8, fontWeight: '600', marginHorizontal: 4 },
+      errorRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8, marginHorizontal: 4 },
+      settingsBtn: { minHeight: 44, minWidth: 44, paddingHorizontal: 12, borderRadius: 12, backgroundColor: U.elevated, alignItems: 'center', justifyContent: 'center' },
+      settingsText: { color: C.teal, fontSize: 14, fontWeight: '800' },
+    }),
+    c: StyleSheet.create({
+      eyebrow: { fontSize: 12, fontWeight: '800', letterSpacing: 1.1, textTransform: 'uppercase', color: C.muted, marginBottom: 8, marginHorizontal: 4 },
+      card: { flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.card, borderWidth: 1, borderStyle: 'solid', borderColor: C.line, borderRadius: 20, padding: 12 },
+      thumb: { width: 76, height: 100, borderRadius: 10, backgroundColor: U.elevated },
+      title: { fontSize: 16, fontWeight: '800', color: C.ink },
+      sub: { fontSize: 13, fontWeight: '600', color: C.muted, marginTop: 2 },
+      view: { fontSize: 15, fontWeight: '800', color: C.teal, marginTop: 8 },
+      add: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, minHeight: 56, borderWidth: 1.5, borderStyle: 'dashed', borderColor: U.glow, borderRadius: 20, backgroundColor: U.elevated },
+      addText: { fontSize: 16, fontWeight: '800', color: C.teal },
+    }),
+    v: StyleSheet.create({
+      screen: { flex: 1, backgroundColor: '#060B0E' },
+      head: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingBottom: 12 },
+      close: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#ffffff1f', alignItems: 'center', justifyContent: 'center' },
+      title: { color: '#F0F7F6', fontSize: 16, fontWeight: '800' },
+      sub: { color: '#9AB3B0', fontSize: 12, fontWeight: '600', marginTop: 1 },
+      frame: { flex: 1, margin: 8 },
+      zoomContent: { flexGrow: 1, justifyContent: 'center', alignItems: 'center' },
+      image: { flex: 1, width: '100%' },
+      imageFixed: { width: 320, height: 420 },
+      footer: { paddingHorizontal: 16, paddingTop: 4 },
+      hint: { textAlign: 'center', color: '#9AB3B0', fontSize: 12.5, fontWeight: '600', marginBottom: 14 },
+      actions: { flexDirection: 'row', gap: 12 },
+      btn: { flex: 1, minHeight: 52, borderRadius: 16, backgroundColor: '#132028', alignItems: 'center', justifyContent: 'center' },
+      btnRed: { backgroundColor: '#3a2a2c' },
+      btnText: { color: '#F0F7F6', fontSize: 16, fontWeight: '800' },
+    }),
+  }
+}
+let { s, r, c, v } = makeReceiptStyles()
+registerThemeBinder(() => { ({ s, r, c, v } = makeReceiptStyles()) })

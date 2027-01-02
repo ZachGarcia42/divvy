@@ -71,39 +71,29 @@ const check = (name, ok, extra = '') => { console.log(ok ? 'PASS' : 'FAIL', name
   await p.evaluate(() => { history.back(); history.back() }); await p.waitForTimeout(900)
   check('two quick Backs from Settle up land on Groups, not off the site', onSite() && await id('tab-activity').isVisible(), here())
 
-  // ── See all → Back returns to Activity ──
-  await fresh(); await id('tab-activity').click(); await p.waitForSelector('[data-testid^="activity-seeall-"]', { timeout: 10000 }); await p.waitForTimeout(300)
-  await p.locator('[data-testid^="activity-seeall-"]').first().click(); await p.waitForTimeout(500)
-  check('See all narrows the feed to the group (the section buttons are gone)', (await p.locator('[data-testid^="activity-seeall-"]').count()) === 0 && await p.locator(feedRow).first().isVisible())
+  // ── a group chip narrows Activity; Back from Activity returns to Groups ──
+  await fresh(); await id('tab-activity').click(); await p.waitForSelector(feedRow, { timeout: 10000 }); await p.waitForTimeout(300)
+  await id(`activity-chip-${gid}`).click(); await p.waitForTimeout(500)
+  check('a group chip narrows the feed (All is no longer selected)', (await id('activity-chip-all').getAttribute('aria-selected')) === 'false' && await p.locator(feedRow).first().isVisible())
+  await id('activity-chip-all').click(); await p.waitForTimeout(400)
+  check('All returns to the chronological timeline', (await id('activity-chip-all').getAttribute('aria-selected')) === 'true')
   await p.goBack(); await p.waitForTimeout(500)
-  check('Back from See all returns to the Activity sections', onSite() && (await p.locator('[data-testid^="activity-seeall-"]').count()) > 0, here())
-  await p.goBack(); await p.waitForTimeout(500)
-  check('the next Back goes to Groups', onSite() && await id(`group-${gid}`).isVisible(), here())
+  check('Back from Activity goes to Groups', onSite() && await id(`group-${gid}`).isVisible(), here())
 
-  // ── sections reply that is junk, empty, 404 or HTML → the flat feed ──
-  const replies = {
-    'HTML 200': { status: 200, contentType: 'text/html', body: '<!doctype html><html><body>Divvy</body></html>' },
-    '404': { status: 404, contentType: 'application/json', body: '{"error":"not found"}' },
-    'empty list': { status: 200, contentType: 'application/json', body: '{"sections":[]}' },
-    'junk entries': { status: 200, contentType: 'application/json', body: '{"sections":[null,{},{"group":{"id":"x"},"total":"many","items":[1,null]}]}' },
-    'not an array': { status: 200, contentType: 'application/json', body: '{"sections":"nope"}' },
-  }
-  for (const [name, reply] of Object.entries(replies)) {
-    await p.route('**/api/feed/sections*', (route) => route.fulfill(reply))
-    await fresh(); await id('tab-activity').click(); await p.waitForSelector(feedRow, { timeout: 10000 }).catch(() => {}); await p.waitForTimeout(400)
-    check(`sections reply "${name}" falls back to the flat feed`, (await p.locator(feedRow).count()) >= 3 && (await p.locator('[data-testid^="activity-seeall-"]').count()) === 0, `${await p.locator(feedRow).count()} rows`)
-    await p.unroute('**/api/feed/sections*')
-  }
+  // ── All is one chronological feed, even if the old sections route is missing ──
+  await p.route('**/api/feed/sections*', (route) => route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"not found"}' }))
+  await fresh(); await id('tab-activity').click(); await p.waitForSelector(feedRow, { timeout: 10000 }).catch(() => {}); await p.waitForTimeout(400)
+  check('All stays a chronological feed when /api/feed/sections is missing', (await p.locator(feedRow).count()) >= 3 && (await p.locator('[data-testid^="activity-seeall-"]').count()) === 0, `${await p.locator(feedRow).count()} rows`)
+  await p.unroute('**/api/feed/sections*')
 
   // ── contrast ──
   await fresh()
   const colorOf = (text) => p.evaluate((t) => { const e = [...document.querySelectorAll('div,span')].find((n) => n.children.length === 0 && n.textContent && n.textContent.includes(t)); return e ? getComputedStyle(e).color : null }, text)
-  check('Groups hero eyebrow is solid white', await colorOf('Overall, across') === 'rgb(255, 255, 255)', String(await colorOf('Overall, across')))
+  check('Groups hero eyebrow uses muted hero ink', await colorOf('Overall balance') === 'rgb(154, 179, 176)', String(await colorOf('Overall balance')))
   await openGroup()
-  check('group hero eyebrow is solid white', await colorOf('Your balance') === 'rgb(255, 255, 255)', String(await colorOf('Your balance')))
-  check('"Group spend" line is solid white', await colorOf('Group spend') === 'rgb(255, 255, 255)', String(await colorOf('Group spend')))
-  const amber = await p.evaluate(() => [...document.querySelectorAll('*')].filter((e) => getComputedStyle(e).color === 'rgb(143, 82, 6)').length)
-  check('amber avatar initials use #8f5206', amber > 0, String(amber))
+  check('group hero subtitle stays readable on the deep teal hero', /rgb\(240, 247, 246\)|rgb\(154, 179, 176\)/.test(String(await colorOf('Group spend'))), String(await colorOf('Group spend')))
+  const owed = await p.evaluate(() => [...document.querySelectorAll('*')].some((e) => /You owe|Owed to you|you owe|you are owed|you lent|you borrowed/.test(e.textContent || '')))
+  check('owe vs owed is written in words, not colour alone', owed)
 
   // ── Adjust: the error fits on one line ──
   await id('add-expense').click(); await id('add-sheet').waitFor(); await p.waitForTimeout(350)
@@ -132,7 +122,7 @@ const check = (name, ok, extra = '') => { console.log(ok ? 'PASS' : 'FAIL', name
   await id('currency-GBP').click(); await p.waitForTimeout(1500)
   check('the rate-error message shows', /rate/i.test(await id('fx-error').innerText()))
   const bad = await p.evaluate(() => { const e = document.querySelector('[data-testid="fx-error"]'); let n = e; while (n && n !== document.body) { const c = getComputedStyle(n); if (c.borderTopWidth !== '0px' && c.backgroundColor !== 'rgba(0, 0, 0, 0)') return { bg: c.backgroundColor, border: c.borderTopColor }; n = n.parentElement } return null })
-  check('the rate-error box is red-tinted', !!bad && /^rgba\(255, 138, 148/.test(bad.bg), JSON.stringify(bad))
+  check('the rate-error box is red-tinted', !!bad && (/rgba\(251, 113, 133/.test(bad.bg) || /rgba\(255, 138, 148/.test(bad.bg) || /rgb\(251, 113, 133\)/.test(bad.border)), JSON.stringify(bad))
   const dashes = await p.evaluate(() => [...document.querySelectorAll('[data-testid="add-sheet"] *')].filter((e) => e.children.length === 0 && e.textContent.trim() === '—').length)
   check('split rows show a dash instead of amounts', dashes >= 2, String(dashes))
   const bar = (await id('validation-bar').innerText()).replace(/\n/g, ' | ')
