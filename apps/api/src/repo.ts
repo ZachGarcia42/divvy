@@ -383,6 +383,8 @@ export class Repo {
         `update invites set expires_at = $1, token = null where created_by_user_id = $2 and accepted_at is null`,
         [now, actor.userId],
       )
+      await sql.query(`delete from outbound_emails where lower(to_email) = $1`, [user.email])
+      await sql.query(`delete from invites where lower(email) = $1`, [user.email])
       await sql.query(
         `update users set email = $1, display_name = 'Deleted user', venmo_handle = null, paypal_handle = null,
            cashapp_handle = null, zelle_handle = null, deleted_at = $2 where id = $3`,
@@ -934,7 +936,7 @@ export class Repo {
       })
       await this.history(sql, id, actor.participantId, 'created', null)
     })
-    await this.notifyGroup(groupId, actor.participantId, prepared.description || `${actor.displayName} added an expense`, `${actor.displayName} added an expense for ${formatMoney(prepared.settlementMinor, prepared.groupCurrency)}`)
+    await this.notifyGroup(groupId, actor.participantId, prepared.description || `${actor.displayName} added an expense`, `${actor.displayName} added an expense for ${formatMoney(prepared.settlementMinor, prepared.groupCurrency)}`, { expenseId: id })
     return { id }
   }
 
@@ -982,7 +984,7 @@ export class Repo {
       })
       await this.history(sql, expenseId, actor.participantId, 'edited', diffExpense(current, prepared), historyId)
     })
-    await this.notifyGroup(groupId, actor.participantId, prepared.description || `${actor.displayName} edited an expense`, `${actor.displayName} edited an expense`)
+    await this.notifyGroup(groupId, actor.participantId, prepared.description || `${actor.displayName} edited an expense`, `${actor.displayName} edited an expense`, { expenseId })
   }
 
   /** One expense with who changed what and when (oldest first). */
@@ -1026,7 +1028,7 @@ export class Repo {
       description: current.description,
     })
     await this.history(this.sql, expenseId, actor.participantId, 'deleted', null)
-    await this.notifyGroup(groupId, actor.participantId, current.description || `${actor.displayName} deleted an expense`, `${actor.displayName} deleted an expense`)
+    await this.notifyGroup(groupId, actor.participantId, current.description || `${actor.displayName} deleted an expense`, `${actor.displayName} deleted an expense`, { expenseId })
   }
 
   async restoreExpense(actor: Actor, groupId: string, expenseId: string) {
@@ -1339,8 +1341,9 @@ export class Repo {
       `select distinct p.user_id, p.id as participant_id
        from expense_lines el
        join participants p on p.id = el.participant_id
-       where el.expense_id = $1 and p.user_id is not null`,
-      [targetId],
+       join memberships m on m.participant_id = p.id and m.group_id = $2
+       where el.expense_id = $1 and p.user_id is not null and m.removed_at is null and m.muted = false`,
+      [targetId, groupId],
     )
     for (const person of involved) {
       if (person.participant_id === actor.participantId || !person.user_id) continue
@@ -1562,6 +1565,11 @@ export class Repo {
     const ledger = await this.loadLedger(groupId)
     const edge = paymentBetween(suggestedPayments(ledger.expenses, ledger.settlements, group.simplify), actor.participantId, toParticipantId)
     if (!edge || edge.minor <= 0) throw new LedgerError('BAD_NUDGE', 'There is no outstanding balance to nudge')
+    const membership = await this.one<{ muted: boolean }>(
+      `select muted from memberships where group_id = $1 and participant_id = $2 and removed_at is null`,
+      [groupId, toParticipantId],
+    )
+    if (!membership) throw new LedgerError('BAD_NUDGE', 'That person is no longer in this group')
     try {
       await this.sql.query(
         `insert into nudges (id, group_id, from_user_id, to_participant_id, nudge_date) values ($1,$2,$3,$4,$5)`,
@@ -1570,6 +1578,8 @@ export class Repo {
     } catch {
       throw new LedgerError('BAD_NUDGE', 'You already nudged this person in this group today')
     }
+    // Muting covers nudges too. The sender still gets the usual answer, so it doesn't reveal who muted the group.
+    if (membership.muted) return
     const target = await this.mustParticipant(toParticipantId)
     const text = `${actor.displayName} nudged you about ${formatMoney(edge.minor, group.settlement_currency)} in ${group.name}`
     if (target.user_id) {
@@ -3074,7 +3084,8 @@ function publicMember(member: MemberRow) {
   return {
     id: member.id,
     name: member.display_name,
-    email: deleted ? null : member.email,
+    // Account emails stay private (your own is on /api/me). A placeholder's email was typed by a member, so it is kept.
+    email: deleted || member.user_id ? null : member.email,
     hasAccount: Boolean(member.user_id) && !deleted,
     removed: Boolean(member.removed_at),
     deleted,
@@ -3318,7 +3329,11 @@ function rewriteNotificationSlots(
     const verb = title.endsWith(' added an expense') ? 'added' : title.endsWith(' edited an expense') ? 'edited' : 'deleted'
     nextTitle = replaceLeadingSlot(title, ` ${verb} an expense`, actorLabel) ?? `${actorLabel} ${verb} an expense`
   }
-  if (title === 'Settlement') {
+  // The payload says whether this is a settlement (an expense can be titled "Settlement" too). Only older rows without one go by title.
+  const settlement = Object.keys(payload).length > 0
+    ? [payload.fromId, payload.toId, payload.settlementId].some((id) => typeof id === 'string')
+    : title === 'Settlement'
+  if (settlement) {
     nextBody = rewriteActivitySlots({ kind: 'settlement.created', summary: body, payload, actor_participant_id: actorId }, labels, deletedIds, currency)
   } else if (actorDeleted) {
     if (body.includes(' added an expense for ')) {

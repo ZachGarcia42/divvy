@@ -416,8 +416,7 @@ describe('activity feed: who can see what', () => {
     await ctx.add({ description: 'Visible' })
     const before = (await (await ctx.app.request('/api/feed', { headers })).json()) as any
     expect(before.items.map((item: any) => item.target.label)).toEqual(['Visible'])
-    const jordan = accepted.members.find((member: any) => member.name === 'jordan' || member.email === 'jordan@example.com')
-    await ctx.sql.query(`update memberships set removed_at = now() where group_id = $1 and participant_id = $2`, [ctx.groupId, jordan.id])
+    await ctx.sql.query(`update memberships set removed_at = now() where group_id = $1 and participant_id = $2`, [ctx.groupId, accepted.yourParticipantId])
     const after = (await (await ctx.app.request('/api/feed', { headers })).json()) as any
     expect(after.items).toEqual([])
     expect((await ctx.app.request(`/api/groups/${ctx.groupId}/feed`, { headers })).status).toBe(403)
