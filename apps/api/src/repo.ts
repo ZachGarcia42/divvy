@@ -57,6 +57,7 @@ import {
 } from '@divvy/domain'
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Sql } from './db.ts'
+import { remapParticipantRefs } from './merge-refs.ts'
 import { checkPhoto, newPhotoId, type PhotoStore } from './photos.ts'
 
 type FeedRow = { id: string; group_id: string; actor_participant_id: string | null; actor_name: string | null; kind: string; summary: string; payload: string; at: string }
@@ -325,6 +326,15 @@ export class Repo {
     await this.sql.query(`delete from sessions where token_hash = $1`, [hashToken(token)])
   }
 
+  /** Whether deleting this account needs Apple's confirmation. Reads no ledger, so a broken group cannot block deletion. */
+  async appleLinked(actor: Actor) {
+    const apple = await this.one<{ ok: number }>(
+      `select 1 as ok from user_identities where user_id = $1 and provider = 'apple'`,
+      [actor.userId],
+    )
+    return Boolean(apple)
+  }
+
   /** What the confirm screen needs: open balances, solo-group count, and whether Apple must confirm. */
   async deletionPreview(actor: Actor) {
     const memberships = await this.sql.query<{ group_id: string }>(
@@ -346,11 +356,7 @@ export class Repo {
         balances.push({ groupId: group.id, groupName: group.name, currency: group.settlement_currency, netMinor })
       }
     }
-    const apple = await this.one<{ ok: number }>(
-      `select 1 as ok from user_identities where user_id = $1 and provider = 'apple'`,
-      [actor.userId],
-    )
-    return { balances, soloGroupCount, appleLinked: Boolean(apple) }
+    return { balances, soloGroupCount, appleLinked: await this.appleLinked(actor) }
   }
 
   /**
@@ -492,6 +498,7 @@ export class Repo {
   }
 
   async resolveClaim(actor: Actor, participantId: string, action: 'claim' | 'reject') {
+    if (action !== 'claim' && action !== 'reject') throw new LedgerError('BAD_REQUEST', 'Choose claim or reject')
     const row = await this.one<{ id: string; email: string | null; user_id: string | null }>(
       `select id, email, user_id from participants where id = $1`,
       [participantId],
@@ -520,7 +527,14 @@ export class Repo {
     for (const group of groups) {
       await this.requireMember(actor, group.group_id)
     }
-    await this.sql.tx((sql) => this.merge(sql, sourceId, targetId))
+    await this.sql.tx(async (sql) => {
+      // Merging keeps only the target's email, so linking two different emails would hand one person's claim to the other.
+      const locked = await sql.query<{ email: string | null }>(`select email from participants where id in ($1, $2) order by id for update`, [sourceId, targetId])
+      if (new Set(locked.flatMap((row) => (row.email ? [row.email.toLowerCase()] : []))).size > 1) {
+        throw new LedgerError('BAD_LINK', 'People with different emails cannot be linked')
+      }
+      await this.merge(sql, sourceId, targetId)
+    })
   }
 
   async home(actor: Actor) {
@@ -1100,6 +1114,10 @@ export class Repo {
   async restoreSettlement(actor: Actor, groupId: string, settlementId: string) {
     await this.requireMember(actor, groupId)
     const row = await this.settlementRow(groupId, settlementId)
+    // Merging two people leaves their payments to each other like this. Zero-amount placeholder rows are exempt.
+    if (row && row.from_participant_id === row.to_participant_id && Number(row.minor) > 0) {
+      throw new LedgerError('BAD_SETTLEMENT', 'A settlement needs two different people')
+    }
     await this.sql.query(`update settlements set deleted_at = null, version = version + 1 where id = $1 and group_id = $2`, [settlementId, groupId])
     if (!row || !row.deleted_at) return
     await this.activity(this.sql, groupId, actor.participantId, 'settlement.restored', `${actor.displayName} restored a settlement`, settlementPayload(settlementId, row))
@@ -2899,9 +2917,10 @@ export class Repo {
     }
     await sql.query(`update settlements set from_participant_id = $1 where from_participant_id = $2`, [targetId, sourceId])
     await sql.query(`update settlements set to_participant_id = $1 where to_participant_id = $2`, [targetId, sourceId])
-    await sql.query(`update settlements set deleted_at = now() where from_participant_id = to_participant_id and deleted_at is null`)
+    await sql.query(`update settlements set deleted_at = now() where from_participant_id = $1 and to_participant_id = $1 and minor > 0 and deleted_at is null`, [targetId])
     await sql.query(`update comments set author_participant_id = $1 where author_participant_id = $2`, [targetId, sourceId])
     await sql.query(`update activity set actor_participant_id = $1 where actor_participant_id = $2`, [targetId, sourceId])
+    await remapParticipantRefs(sql, sourceId, targetId)
     const email = source[0]?.email
     if (email) {
       const target = await sql.query<{ email: string | null }>(`select email from participants where id = $1`, [targetId])
