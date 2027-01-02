@@ -12,8 +12,13 @@ export type SubmitOptions = {
   holdOnSuccess?: boolean
 }
 
-/** Runs one money write at a time per lock. A call made while another is in flight is ignored; failures go to `onError`. */
-export async function submitOnce(lock: SubmitLock, task: () => Promise<unknown>, options: SubmitOptions): Promise<void> {
+export const SAVED_NOT_REFRESHED = 'Recorded, but this page couldn’t refresh. Reload the page to see it.'
+
+/**
+ * Runs one money write at a time per lock. A call made while another is in flight is ignored; failures go to `onError`.
+ * If the write succeeds and `refresh` then fails, the lock stays held: the page still shows the old state, and a retry would write twice.
+ */
+export async function submitOnce(lock: SubmitLock, task: () => Promise<unknown>, options: SubmitOptions, refresh?: () => Promise<unknown>): Promise<void> {
   if (lock.current) return
   lock.current = true
   options.onBusy(true)
@@ -22,6 +27,12 @@ export async function submitOnce(lock: SubmitLock, task: () => Promise<unknown>,
   try {
     await task()
     hold = options.holdOnSuccess === true
+    if (refresh) {
+      await refresh().catch(() => {
+        hold = true
+        options.onError(SAVED_NOT_REFRESHED)
+      })
+    }
   } catch (reason) {
     options.onError(reason instanceof Error ? reason.message : options.fallback)
   } finally {

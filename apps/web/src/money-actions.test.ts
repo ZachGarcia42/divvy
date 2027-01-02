@@ -1,7 +1,7 @@
 // apps/web has no test script: run `npx vitest run` from apps/web.
 import { parseMajor } from '@divvy/domain'
 import { describe, expect, it } from 'vitest'
-import { parseItems, submitOnce, type ItemRow } from './money-actions.ts'
+import { SAVED_NOT_REFRESHED, parseItems, submitOnce, type ItemRow } from './money-actions.ts'
 
 function harness(holdOnSuccess = false) {
   const lock = { current: false }
@@ -42,6 +42,21 @@ describe('submitOnce', () => {
     expect(again.calls()).toBe(1)
     again.resolve()
     await third
+  })
+
+  it('stays locked when the write succeeded but the refresh failed', async () => {
+    const lock = { current: false }
+    let error: string | null = null
+    let writes = 0
+    const options = { onBusy: () => {}, onError: (message: string | null) => { error = message }, fallback: 'Could not save' }
+    const write = async () => { writes += 1 }
+    await submitOnce(lock, write, options, async () => {})
+    expect(lock.current).toBe(false)
+    await submitOnce(lock, write, options, async () => { throw new Error('offline') })
+    expect(error).toBe(SAVED_NOT_REFRESHED)
+    await submitOnce(lock, write, options, async () => {})
+    expect(writes).toBe(2)
+    expect(lock.current).toBe(true)
   })
 
   it('reports a failure and allows a retry', async () => {

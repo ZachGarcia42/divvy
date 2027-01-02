@@ -31,7 +31,7 @@ function useSubmitOnce(fallback: string, holdOnSuccess = false) {
   const lock = useRef(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const submit = (task: () => Promise<unknown>) => submitOnce(lock, task, { onBusy: setBusy, onError: setError, fallback, holdOnSuccess })
+  const submit = (task: () => Promise<unknown>, refresh?: () => Promise<unknown>) => submitOnce(lock, task, { onBusy: setBusy, onError: setError, fallback, holdOnSuccess }, refresh)
   return { busy, error, submit }
 }
 
@@ -383,8 +383,7 @@ function GroupPage() {
                 <strong className="money">{formatMoney(payment.minor, detail.currency)}</strong>
                 <button className="secondary" disabled={record.busy} onClick={() => record.submit(async () => {
                   await api(`/api/groups/${id}/settlements`, { method: 'POST', body: JSON.stringify({ fromId: payment.fromId, toId: payment.toId, minor: payment.minor, note: 'Recorded in Divvy' }) })
-                  await reload()
-                })}>Record</button>
+                }, reload)}>Record</button>
                 <Link to={`/people/${payment.fromId === detail.yourParticipantId ? payment.toId : payment.fromId}`}>All groups</Link>
               </span>
             </div>
@@ -768,8 +767,7 @@ function PersonPage() {
           }),
         })
         setMessage('Recorded a settlement in each group.')
-        setData(await api(`/api/people/${id}`))
-      })}>Record all of these</button>}
+      }, async () => setData(await api(`/api/people/${id}`)))}>Record all of these</button>}
       {!data.canSettleAll && lines.length > 1 && <p className="muted">These groups use different currencies, so record each settlement inside its group.</p>}
       {message && <p>{message}</p>}
     </div>
