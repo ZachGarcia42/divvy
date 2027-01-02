@@ -551,9 +551,9 @@ export function createApp(sql: Sql, options?: {
   app.get('/api/me/deletion-preview', async (c) => c.json(await repo.deletionPreview(await actor(c))))
   app.post('/api/me/delete', async (c) => {
     const current = await actor(c)
-    const preview = await repo.deletionPreview(current)
+    const appleLinked = await repo.appleLinked(current)
     const body = await readBody(c) ?? {}
-    if (preview.appleLinked) {
+    if (appleLinked) {
       const code = typeof body.appleAuthorizationCode === 'string' ? body.appleAuthorizationCode.trim() : ''
       if (!code) throw new LedgerError('APPLE_CONFIRMATION_REQUIRED', 'To finish, confirm with Apple one more time.')
       const platform = body.platform === 'web' || body.platform === 'ios' || body.platform === 'android' ? body.platform : 'ios'
@@ -582,7 +582,7 @@ export function createApp(sql: Sql, options?: {
   app.get('/api/claims', async (c) => c.json(await repo.claims(await actor(c))))
   app.post('/api/claims/:id', async (c) => {
     const body = await c.req.json<{ action: 'claim' | 'reject' }>()
-    await repo.resolveClaim(await actor(c), c.req.param('id'), body.action)
+    await repo.resolveClaim(await actor(c), c.req.param('id'), body?.action)
     return c.json({ ok: true })
   })
   app.post('/api/participants/link', async (c) => {
