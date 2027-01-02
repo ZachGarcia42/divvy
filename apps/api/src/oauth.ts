@@ -14,12 +14,6 @@ export type VerifiedIdentity = {
 /** Apple's convention, used for every provider: the client hands sha256(raw nonce) as hex to the provider, sends raw to us. */
 export const hashNonce = (raw: string) => createHash('sha256').update(raw, 'utf8').digest('hex')
 
-/** True when every segment is unpadded base64url with no stray characters or unused bits set. */
-const isCanonicalJwt = (token: string) => {
-  const parts = token.split('.')
-  return parts.length === 3 && parts.every((part) => part !== '' && Buffer.from(part, 'base64url').toString('base64url') === part)
-}
-
 /** Google may auto-link by email only when Google owns the address: @gmail.com or a Workspace (hd) account. */
 export const isGmail = (email: string | null | undefined) =>
   !!email && (email.toLowerCase().endsWith('@gmail.com') || email.toLowerCase().endsWith('@googlemail.com'))
@@ -55,8 +49,6 @@ export type IdTokenVerifier = (token: string) => Promise<VerifiedIdentity>
 export function createVerifier(provider: Provider, clientIds: string[], options?: { keys?: JWTVerifyGetKey; now?: () => Date }): IdTokenVerifier {
   const keys = options?.keys ?? createRemoteJWKSet(new URL(provider === 'google' ? GOOGLE_JWKS_URL : APPLE_JWKS_URL))
   return async (token) => {
-    // jose decodes base64url leniently; only the one canonical encoding of a token is accepted.
-    if (!isCanonicalJwt(token)) throw new LedgerError('BAD_TOKEN', 'That sign-in didn’t work. Try again.')
     let payload
     try {
       ({ payload } = await jwtVerify(token, keys, {

@@ -43,12 +43,12 @@ describe('ID token replay without jti', () => {
       })).status
     }
 
-    // A verifier that ignores the signature segment shows the replay key alone stops re-encodings.
     const token = await sign(1)
-    const lenient = signInWith((given) => verify(given.startsWith(token.slice(0, -10)) ? token : given))
-    expect(await lenient(token)).toBe(200)
-    for (const variant of reencoded(token)) expect(await lenient(variant), variant.slice(-12)).toBe(401)
-    expect(await lenient(await sign(2))).toBe(200)
+    const signIn = signInWith(verify)
+    for (const variant of reencoded(token)) await expect(verify(variant)).resolves.toMatchObject({ sub: 'g-1' })
+    expect(await signIn(token)).toBe(200)
+    for (const variant of reencoded(token)) expect(await signIn(variant), variant.slice(-12)).toBe(401)
+    expect(await signIn(await sign(2))).toBe(200)
 
     // Test doubles may take opaque strings; each one is its own token.
     const opaque = signInWith(async () => ({ provider: 'google', sub: 'g-1', email: 'alex@gmail.com', emailVerified: true, name: null, exp: EXP }))
@@ -56,11 +56,5 @@ describe('ID token replay without jti', () => {
       expect(await opaque(given), given).toBe(200)
       expect(await opaque(given), given).toBe(401)
     }
-  })
-
-  it('rejects non-canonical base64url in the verifier', async () => {
-    const token = await sign(3)
-    await expect(verify(token)).resolves.toMatchObject({ sub: 'g-1', jti: null })
-    for (const variant of reencoded(token)) await expect(verify(variant), variant.slice(-12)).rejects.toMatchObject({ code: 'BAD_TOKEN' })
   })
 })
