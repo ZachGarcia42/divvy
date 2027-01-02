@@ -1651,7 +1651,7 @@ export class Repo {
     const ledger = await this.loadLedger(groupId)
     const header = ['type', 'date', 'description', 'category', 'original_minor', 'original_currency', 'rate', 'settlement_minor', 'settlement_currency', 'people']
     const lines = [header.join(',')]
-    for (const expense of ledger.views) {
+    for (const expense of ledger.views.filter((row) => !row.deleted)) {
       lines.push([
         expense.kind,
         expense.date,
@@ -3340,7 +3340,13 @@ function isGroupInvite(invite: { kind: string | null }) {
   return invite.kind === 'group'
 }
 
+/**
+ * One CSV cell. Text a spreadsheet would run as a formula gets a leading apostrophe so it opens as text.
+ * A plain number, negative ones included, is left alone.
+ */
 function csv(value: string) {
-  if (/[",\n]/.test(value)) return `"${value.replaceAll('"', '""')}"`
-  return value
+  const formula = /^[\t\r\n]|^\s*[=+\-@]/.test(value) && !/^-?\d+(\.\d+)?$/.test(value)
+  const cell = formula ? `'${value}` : value
+  if (/[",\r\n]/.test(cell)) return `"${cell.replaceAll('"', '""')}"`
+  return cell
 }
